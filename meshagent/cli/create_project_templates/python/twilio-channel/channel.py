@@ -37,6 +37,7 @@ from meshagent.agents.process import Message
 from meshagent.agents.threaded_channel import ThreadedChannel
 from meshagent.api import Participant, RoomClient
 from meshagent.api.http import new_client_session
+from yarl import URL
 
 
 logger = logging.getLogger("meshagent.twilio_channel")
@@ -556,9 +557,7 @@ class TwilioChannel(ThreadedChannel):
     async def on_start(self) -> None:
         await self.publish_thread_attributes()
         await self.open_thread_list_document()
-        self._http_session = new_client_session(
-            auth=BasicAuth(self._account_sid, self._auth_token),
-        )
+        self._http_session = new_client_session()
         if not self._receive_from_http:
             await self._room.queues.open(name=self._queue_name)
             self._receive_task = asyncio.create_task(self._receive_loop())
@@ -931,11 +930,28 @@ class TwilioChannel(ThreadedChannel):
     ) -> _TwilioDownloadedMedia:
         if max_bytes is not None and max_bytes < 0:
             raise ValueError("max_bytes must be 0 or greater")
+        url = URL(media.url)
+        api_url = URL(TWILIO_API_BASE_URL)
+        if (
+            url.scheme not in {"http", "https"}
+            or url.host is None
+            or url.user is not None
+            or url.password is not None
+            or (url.scheme, url.raw_host, url.port)
+            != (api_url.scheme, api_url.raw_host, api_url.port)
+        ):
+            raise ValueError(
+                "Twilio media URL must use the configured API origin without userinfo."
+            )
         http_session = self._http_session
         if http_session is None:
             raise RuntimeError("Twilio HTTP session is not open.")
 
-        async with http_session.get(media.url) as response:
+        # Request-scoped auth is stripped on cross-origin CDN redirects. Session
+        # defaults would reapply the account credentials to the redirected URL.
+        async with http_session.get(
+            url, auth=BasicAuth(self._account_sid, self._auth_token)
+        ) as response:
             if response.status < 400:
                 content_length = _int_header_value(
                     response.headers.get("content-length")
@@ -1294,6 +1310,7 @@ class TwilioChannel(ThreadedChannel):
         url = f"{TWILIO_API_BASE_URL}/Accounts/{self._account_sid}/Messages.json"
         async with http_session.post(
             url,
+            auth=BasicAuth(self._account_sid, self._auth_token),
             data=twilio_message_form_data(
                 from_number=from_number,
                 to_number=to_number,

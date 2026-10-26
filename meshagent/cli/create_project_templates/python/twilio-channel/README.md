@@ -38,6 +38,8 @@ Text responses are sent as SMS. When the agent attaches files with the room `att
 
 Inbound MMS media works in the other direction. Twilio webhook fields like `NumMedia`, `MediaUrl0`, and `MediaContentType0` are parsed, each media URL is downloaded with the channel's Twilio credentials, and the file is uploaded to room storage before the agent receives it as `AgentFileContent`. Media-only MMS messages and MMS messages with text captions are both supported.
 
+Initial inbound media URLs must use the exact origin (scheme, host, and port) of `MESHAGENT_TWILIO_API_BASE_URL`, which defaults to `https://api.twilio.com/2010-04-01`. URLs containing a username or password are rejected. The channel authenticates the initial API request; redirects to a different origin, including signed CDN download URLs, receive no Twilio credentials. If you configure a regional API endpoint or a local test server, that configured origin becomes the trusted credential destination.
+
 Inbound MMS files are stored under `MESHAGENT_TWILIO_MEDIA_STORAGE_PREFIX`, which defaults to `.threads/twilio-media`. Set `MESHAGENT_TWILIO_INBOUND_MEDIA_MAX_BYTES` to cap each downloaded media file; the default is `25000000`.
 
 Your Twilio sender, recipient, and carrier path must support MMS for media delivery. Plain SMS-only routes will still receive text replies, but may reject media.
@@ -91,7 +93,7 @@ Existing secrets are updated with `meshagent secret add-version`. The value is w
      --json '{"body":"From=%2B15550101000&To=%2B15550102000&Body=hello&MessageSid=SMlocal"}'
    ```
 
-   Dry run mode logs the Twilio response instead of sending a real Messages API request.
+   Dry run mode logs the Twilio response instead of sending a real Messages API request. Inbound media is still downloaded, subject to the same API-origin restriction as webhook media. Queue messages cannot use arbitrary external media URLs.
 
 ## Deploy
 

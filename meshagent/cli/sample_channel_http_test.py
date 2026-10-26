@@ -10,14 +10,211 @@ import time
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from unittest.mock import AsyncMock, Mock
+from urllib.parse import urlencode
 
 import pytest
 from aiohttp import BasicAuth, web
 from aiohttp.test_utils import TestClient, TestServer
 from meshagent.api.http import new_client_session
+from yarl import URL
 
 
 TEMPLATES = Path(__file__).parent / "create_project_templates" / "python"
+
+
+@pytest.fixture
+async def twilio_media_channel(monkeypatch: pytest.MonkeyPatch):
+    module, _server = _load_sample("twilio", monkeypatch)
+    channel = module.TwilioChannel(
+        room=object(),
+        account_sid="AC1",
+        auth_token="test-auth-token",
+        receive_from_http=True,
+        dry_run=True,
+    )
+    monkeypatch.setattr(channel, "publish_thread_attributes", AsyncMock())
+    monkeypatch.setattr(channel, "open_thread_list_document", AsyncMock())
+    await channel.on_start()
+    try:
+        yield module, channel
+    finally:
+        await channel.on_stop()
+
+
+@pytest.mark.asyncio
+async def test_twilio_queue_dry_run_rejects_untrusted_media(
+    monkeypatch: pytest.MonkeyPatch, twilio_media_channel
+) -> None:
+    module, channel = twilio_media_channel
+    requests: list[str | None] = []
+
+    async def attacker(request: web.Request) -> web.Response:
+        requests.append(request.headers.get("Authorization"))
+        return web.Response(body=b"attachment", content_type="image/png")
+
+    app = web.Application()
+    app.router.add_get("/media", attacker)
+    monkeypatch.setattr(channel, "bump_thread", Mock())
+    # A room upload is deliberately unavailable: the security boundary must reject
+    # the URL before any network request or room operation, even in dry-run mode.
+    async with TestServer(app) as server:
+        await channel._process_queue_message(
+            {
+                "body": urlencode(
+                    {
+                        "From": "+15550001",
+                        "To": "+15550002",
+                        "MessageSid": "SM1",
+                        "NumMedia": "1",
+                        "MediaUrl0": str(server.make_url("/media")),
+                        "MediaContentType0": "image/png",
+                    }
+                )
+            }
+        )
+    assert requests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://attacker.example/media",
+        "https://api.twilio.com.attacker.example/media",
+        "https://api.twilio.com@attacker.example/media",
+        "https://attacker.example@api.twilio.com/media",
+        "https://:password@api.twilio.com/media",
+        "https://api.twilio.com:444/media",
+        "http://api.twilio.com/media",
+        "//api.twilio.com/media",
+        "/media",
+        "https://api.twilio.com:invalid/media",
+        "https://[invalid/media",
+    ],
+)
+async def test_twilio_media_rejects_other_origins_before_request(
+    monkeypatch: pytest.MonkeyPatch, twilio_media_channel, url: str
+) -> None:
+    module, channel = twilio_media_channel
+    monkeypatch.setattr(
+        module, "TWILIO_API_BASE_URL", "https://api.twilio.com/2010-04-01"
+    )
+    request = Mock(side_effect=AssertionError("Untrusted URL reached HTTP client"))
+    monkeypatch.setattr(channel._http_session, "get", request)
+    with pytest.raises(ValueError):
+        await channel._download_twilio_media(
+            media=module.TwilioInboundMedia(url=url), max_bytes=100
+        )
+    request.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("base_url", "media_url"),
+    [
+        ("https://api.twilio.com/api", "https://API.TWILIO.COM:443/media"),
+        ("https://api.twilio.com:443/api", "https://api.twilio.com/media"),
+        ("http://api.twilio.com/api", "http://api.twilio.com:80/media"),
+        ("http://api.twilio.com:80/api", "http://api.twilio.com/media"),
+    ],
+)
+async def test_twilio_media_accepts_equivalent_default_ports(
+    monkeypatch: pytest.MonkeyPatch, twilio_media_channel, base_url: str, media_url: str
+) -> None:
+    module, channel = twilio_media_channel
+    monkeypatch.setattr(module, "TWILIO_API_BASE_URL", base_url)
+    # Stop at the HTTP boundary rather than contacting a real Twilio endpoint.
+    request = Mock(side_effect=LookupError("validated request"))
+    monkeypatch.setattr(channel._http_session, "get", request)
+    with pytest.raises(LookupError, match="validated request"):
+        await channel._download_twilio_media(
+            media=module.TwilioInboundMedia(url=media_url), max_bytes=100
+        )
+    request.assert_called_once_with(
+        URL(media_url), auth=BasicAuth("AC1", "test-auth-token")
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("redirect", ["direct", "same-origin", "cross-origin"])
+async def test_twilio_media_preserves_downloads_and_scopes_credentials(
+    monkeypatch: pytest.MonkeyPatch, twilio_media_channel, redirect: str
+) -> None:
+    module, channel = twilio_media_channel
+    requests: list[tuple[str, str | None]] = []
+
+    async def media(request: web.Request) -> web.Response:
+        requests.append((request.path, request.headers.get("Authorization")))
+        return web.Response(body=b"attachment", content_type="image/png")
+
+    cdn = web.Application()
+    cdn.router.add_get("/cdn", media)
+    async with TestServer(cdn) as cdn_server:
+
+        async def initial(request: web.Request) -> web.Response:
+            requests.append((request.path, request.headers.get("Authorization")))
+            location = (
+                "/media"
+                if redirect == "same-origin"
+                else str(cdn_server.make_url("/cdn"))
+            )
+            raise web.HTTPFound(location=location)
+
+        api = web.Application()
+        api.router.add_get("/start", initial)
+        api.router.add_get("/media", media)
+        async with TestServer(api) as api_server:
+            monkeypatch.setattr(
+                module, "TWILIO_API_BASE_URL", str(api_server.make_url("/api"))
+            )
+            downloaded = await channel._download_twilio_media(
+                media=module.TwilioInboundMedia(
+                    url=str(
+                        api_server.make_url(
+                            "/media" if redirect == "direct" else "/start"
+                        )
+                    )
+                ),
+                max_bytes=100,
+            )
+    expected_auth = BasicAuth("AC1", "test-auth-token").encode()
+    assert downloaded.data == b"attachment"
+    assert downloaded.content_type == "image/png"
+    if redirect == "direct":
+        assert requests == [("/media", expected_auth)]
+    elif redirect == "same-origin":
+        assert requests == [("/start", expected_auth), ("/media", expected_auth)]
+    else:
+        assert requests == [("/start", expected_auth), ("/cdn", None)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streamed", [False, True])
+async def test_twilio_media_preserves_download_size_limit(
+    monkeypatch: pytest.MonkeyPatch, twilio_media_channel, streamed: bool
+) -> None:
+    module, channel = twilio_media_channel
+
+    async def media(request: web.Request) -> web.StreamResponse:
+        if not streamed:
+            return web.Response(body=b"too large")
+        response = web.StreamResponse()
+        await response.prepare(request)
+        await response.write(b"too large")
+        await response.write_eof()
+        return response
+
+    app = web.Application()
+    app.router.add_get("/media", media)
+    async with TestServer(app) as server:
+        monkeypatch.setattr(module, "TWILIO_API_BASE_URL", str(server.make_url("/api")))
+        with pytest.raises(module.TwilioMediaTooLargeError) as exc:
+            await channel._download_twilio_media(
+                media=module.TwilioInboundMedia(url=str(server.make_url("/media"))),
+                max_bytes=4,
+            )
+    assert exc.value.source == ("download" if streamed else "content-length")
 
 
 def _load_sample(
@@ -296,9 +493,7 @@ async def test_sample_channels_post_provider_specific_outbound_messages(
             auth_token="auth-token",
             receive_from_http=True,
         )
-        twilio_channel._http_session = new_client_session(
-            auth=BasicAuth("AC1", "auth-token")
-        )
+        twilio_channel._http_session = new_client_session()
         await twilio_channel._send_twilio_message(
             from_number="+15550002", to_number="+15550001", body="Twilio reply"
         )
@@ -338,7 +533,7 @@ async def test_sample_channels_post_provider_specific_outbound_messages(
         "/twilio/Accounts/AC1/Messages.json",
         {"From": "+15550002", "To": "+15550001", "Body": "Twilio reply"},
     )
-    assert requests[2][3].startswith("Basic ")
+    assert requests[2][3] == BasicAuth("AC1", "auth-token").encode()
     assert requests[3] == (
         "whatsapp",
         "/whatsapp/phone-id/messages",
