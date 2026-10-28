@@ -28,7 +28,6 @@ LOGGER = logging.getLogger("contact_form")
 DEFAULT_MAIL_DOMAIN = "mail.meshagent.com"
 DEFAULT_FROM_ADDRESS = f"contact@{DEFAULT_MAIL_DOMAIN}"
 DEFAULT_TO_ADDRESS = ""
-PRIVATE_MAILBOX_PERMISSION_ERROR = "5.7.1 Permission denied"
 TRUE_ENV_VALUES = {"1", "true", "yes", "on"}
 
 EMAIL_RE = re.compile(r"^[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,63}$", re.IGNORECASE)
@@ -322,16 +321,6 @@ def _build_message(values: dict[str, str]) -> EmailMessage:
     return msg
 
 
-def _is_private_mailbox_permission_error(exc: smtplib.SMTPDataError) -> bool:
-    detail = str(exc)
-    smtp_error = exc.smtp_error
-    if isinstance(smtp_error, bytes):
-        detail += " " + smtp_error.decode("utf-8", errors="replace")
-    else:
-        detail += " " + str(smtp_error)
-    return PRIVATE_MAILBOX_PERMISSION_ERROR in detail
-
-
 def _send_message(
     msg: EmailMessage,
     *,
@@ -402,50 +391,17 @@ def _send_message(
 def _send_email(msg: EmailMessage, *, submission_id: str) -> None:
     username, password, port, hostname = _smtp_config()
     from_address, to_address = _email_config()
-    try:
-        _send_message(
-            msg,
-            submission_id=submission_id,
-            attempt="configured",
-            username=username,
-            password=password,
-            port=port,
-            hostname=hostname,
-            from_address=from_address,
-            to_address=to_address,
-        )
-    except smtplib.SMTPDataError as exc:
-        if not _is_private_mailbox_permission_error(exc):
-            raise
-        _log_event(
-            "smtp_private_mailbox_retry",
-            **_with_log_details(
-                {
-                    "submission_id": submission_id,
-                    "from_domain": _address_domain(from_address),
-                    "retry_from_domain": _address_domain(to_address),
-                    "to_domain": _address_domain(to_address),
-                    "smtp_code": exc.smtp_code,
-                },
-                {
-                    "from_address": from_address,
-                    "retry_from_address": to_address,
-                    "to_address": to_address,
-                    "smtp_error": _decode_smtp_response(exc.smtp_error),
-                },
-            ),
-        )
-        _send_message(
-            msg,
-            submission_id=submission_id,
-            attempt="private_mailbox_retry",
-            username=username,
-            password=password,
-            port=port,
-            hostname=hostname,
-            from_address=to_address,
-            to_address=to_address,
-        )
+    _send_message(
+        msg,
+        submission_id=submission_id,
+        attempt="configured",
+        username=username,
+        password=password,
+        port=port,
+        hostname=hostname,
+        from_address=from_address,
+        to_address=to_address,
+    )
 
 
 async def health(request: web.Request) -> web.Response:
