@@ -3,6 +3,7 @@ import ast
 import inspect
 from pathlib import Path
 from typing import Literal
+from datetime import datetime, timedelta, timezone
 
 import typer
 from typer import _click as click
@@ -30,6 +31,7 @@ from meshagent.agents.messages import (
     AgentModelChanged,
     AgentModelInfo,
     AgentMessage,
+    LLMAuthorization,
     AgentProviderInfo,
     AgentTextContent,
     AgentTextContentDelta,
@@ -59,6 +61,7 @@ from meshagent.agents.thread_storage import (
 )
 from meshagent.api import ApiScope, Participant, RoomClient
 from meshagent.api import ParticipantToken
+from meshagent.api import RoomException
 from meshagent.api.specs.service import ContainerSpec, ServiceMetadata, ServiceSpec
 from meshagent.cli.async_typer import get_command
 from meshagent.cli import chatbot
@@ -71,6 +74,25 @@ from meshagent.computers.agent import ComputerToolkit
 from meshagent.openai.tools.image_generation import ImageGenerationToolkit
 from meshagent.tools import RoomToolContext, Toolkit
 from meshagent.tools import ContainerShellTool, ContainerToolkit, ProcessShellTool
+
+
+@pytest.mark.parametrize("policy", ["optional", "required"])
+def test_realtime_authorization_never_discards_expired_delegation(policy):
+    start = StartThread(type=AGENT_MESSAGE_THREAD_START, realtime_protocol="webrtc")
+    if policy == "required":
+        with pytest.raises(RoomException, match="authorization is required"):
+            process._realtime_llm_authorization_token(start, policy)
+    else:
+        assert process._realtime_llm_authorization_token(start, policy) is None
+    start.llm_authorization = LLMAuthorization(
+        token="delegation", expires_at=datetime.now(timezone.utc) - timedelta(seconds=1)
+    )
+    with pytest.raises(RoomException, match="authorization expired"):
+        process._realtime_llm_authorization_token(start, policy)
+    start.llm_authorization = LLMAuthorization(
+        token="delegation", expires_at=datetime.now(timezone.utc) + timedelta(minutes=1)
+    )
+    assert process._realtime_llm_authorization_token(start, policy) == "delegation"
 
 
 def test_format_thread_status_text_includes_line_counts_before_bytes() -> None:
