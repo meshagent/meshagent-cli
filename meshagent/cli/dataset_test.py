@@ -1,11 +1,14 @@
 from meshagent.cli.testing import CliRunner
 from datetime import datetime, timezone
+import io
 import json
+import openpyxl
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 import zipfile
 
+from meshagent.cli import dataset as dataset_module
 from meshagent.cli.dataset import (
     _import_source,
     _sql_display_records,
@@ -257,6 +260,120 @@ async def test_write_sql_query_output_excel_writes_xlsx(tmp_path) -> None:
     assert json.loads(image_cell) == [{"src": "image.jpg", "alt": "Example"}]
     assert f"<t>{'x' * 32767}</t>" in sheet_xml
     assert f"<t>{'x' * 32768}</t>" not in sheet_xml
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("to_stdout", [False, True])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "=1+1",
+        "{=SUM(1,2)}",
+        '=HYPERLINK("https://example.invalid", "label")',
+        "https://example.invalid/report",
+        "external:other.xlsx#Sheet1!A1",
+        "file:///C:/report.txt",
+        "ordinary 日本語",
+    ],
+)
+async def test_excel_export_keeps_headers_and_strings_literal(
+    tmp_path, monkeypatch, text, to_stdout
+) -> None:
+    table = pa.Table.from_arrays(
+        [
+            pa.array([text, "00123"]),
+            pa.array([text, "+1"], type=pa.large_string()),
+            pa.array([text, "@SUM(1,2)"]).dictionary_encode(),
+        ],
+        names=[text, "large", "dictionary"],
+    )
+
+    async def batches():
+        for index in range(table.num_rows):
+            yield table.slice(index, 1)
+
+    output = tmp_path / "literal.xlsx"
+    stream = io.BytesIO()
+    if to_stdout:
+        monkeypatch.setattr(dataset_module.sys, "stdout", io.TextIOWrapper(stream))
+    await _write_sql_query_output(
+        batches=batches(),
+        schema=table.schema,
+        output_format="excel",
+        output_path=None if to_stdout else str(output),
+        pretty=False,
+    )
+    data = stream.getvalue() if to_stdout else output.read_bytes()
+    workbook = openpyxl.load_workbook(io.BytesIO(data), data_only=False)
+    try:
+        sheet = workbook.active
+        assert sheet is not None
+        for coordinate in ["A1", "A2", "B2", "C2"]:
+            cell = sheet[coordinate]
+            assert cell.value == text
+            assert cell.data_type == "s"
+            assert cell.hyperlink is None
+        assert [sheet[name].value for name in ["A3", "B3", "C3"]] == [
+            "00123",
+            "+1",
+            "@SUM(1,2)",
+        ]
+        assert sheet["A1"].font.bold
+        assert sheet.freeze_panes == "A2"
+        assert sheet.auto_filter.ref == "A1:C3"
+    finally:
+        workbook.close()
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        sheet_xml = archive.read("xl/worksheets/sheet1.xml")
+        assert b"<f" not in sheet_xml
+        assert b"<hyperlink" not in sheet_xml
+
+
+@pytest.mark.asyncio
+async def test_excel_export_preserves_non_string_types(tmp_path) -> None:
+    when = datetime(2026, 5, 9, 18, 30)
+    table = pa.table(
+        {
+            "integer": [42],
+            "float": [1.25],
+            "boolean": [True],
+            "timestamp": [when],
+            "null": [None],
+            "binary": [b"\x00\xff"],
+            "object": [{"value": "=1+1"}],
+            "array": [["{=1+1}"]],
+        }
+    )
+    output = tmp_path / "types.xlsx"
+    await _write_sql_query_output(
+        batches=_single_table_stream(table),
+        schema=table.schema,
+        output_format="excel",
+        output_path=str(output),
+        pretty=False,
+    )
+    workbook = openpyxl.load_workbook(output)
+    try:
+        sheet = workbook.active
+        assert sheet is not None
+        assert [sheet[c].value for c in ["A2", "B2", "C2", "D2", "E2"]] == [
+            42,
+            1.25,
+            True,
+            pytest.approx(openpyxl.utils.datetime.to_excel(when)),
+            None,
+        ]
+        assert [sheet[c].data_type for c in ["A2", "B2", "C2", "D2"]] == [
+            "n",
+            "n",
+            "b",
+            "n",
+        ]
+        assert sheet["F2"].value == "00ff"
+        assert json.loads(sheet["G2"].value) == {"value": "=1+1"}
+        assert json.loads(sheet["H2"].value) == ["{=1+1}"]
+    finally:
+        workbook.close()
 
 
 @pytest.mark.asyncio
