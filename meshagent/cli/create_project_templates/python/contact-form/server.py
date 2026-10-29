@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import smtplib
+import ssl
 import time
 import webbrowser
 from email.message import EmailMessage
@@ -375,7 +376,7 @@ def _send_message(
     )
     with smtplib.SMTP(hostname, port, timeout=20) as smtp:
         if use_starttls:
-            smtp.starttls()
+            smtp.starttls(context=ssl.create_default_context())
         if username and password:
             smtp.login(username, password)
         smtp.send_message(msg, from_addr=from_address, to_addrs=[to_address])
