@@ -6,6 +6,7 @@ import openpyxl
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from rich.text import Text
 import zipfile
 
 from meshagent.cli import dataset as dataset_module
@@ -39,20 +40,22 @@ def test_datasets_sql_help_lists_output_format_options() -> None:
     result = CliRunner().invoke(app, ["sql", "--help"])
 
     assert result.exit_code == 0
-    assert "--format" in result.output
-    assert "excel" in result.output
-    assert "--output" in result.output
+    output = Text.from_ansi(result.output).plain
+    assert "--format" in output
+    assert "excel" in output
+    assert "--output" in output
 
 
 def test_datasets_import_help_lists_formats_and_modes() -> None:
     result = CliRunner().invoke(app, ["import", "--help"])
 
     assert result.exit_code == 0
-    assert "--format" in result.output
-    assert "parquet" in result.output
-    assert "excel" in result.output
-    assert "--mode" in result.output
-    assert "merge" in result.output
+    output = Text.from_ansi(result.output).plain
+    assert "--format" in output
+    assert "parquet" in output
+    assert "excel" in output
+    assert "--mode" in output
+    assert "merge" in output
 
 
 async def _single_table_stream(table: pa.Table):
