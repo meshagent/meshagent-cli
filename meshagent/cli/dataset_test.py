@@ -22,18 +22,20 @@ def test_datasets_help_groups_branch_commands() -> None:
     result = CliRunner().invoke(app, ["--help"])
 
     assert result.exit_code == 0
-    assert "branch" in result.output
-    assert "branch-create" not in result.output
-    assert "branch-delete" not in result.output
+    output = Text.from_ansi(result.output).plain
+    assert "branch" in output
+    assert "branch-create" not in output
+    assert "branch-delete" not in output
 
 
 def test_datasets_branch_help_lists_branch_subcommands() -> None:
     result = CliRunner().invoke(app, ["branch", "--help"])
 
     assert result.exit_code == 0
-    assert "list" in result.output
-    assert "create" in result.output
-    assert "delete" in result.output
+    output = Text.from_ansi(result.output).plain
+    assert "list" in output
+    assert "create" in output
+    assert "delete" in output
 
 
 def test_datasets_sql_help_lists_output_format_options() -> None:
@@ -488,12 +490,14 @@ async def test_import_source_streams_excel_rows(tmp_path) -> None:
 def test_external_dataset_connection_help():
     result = CliRunner().invoke(app, ["connection", "--help"])
     assert result.exit_code == 0
+    output = Text.from_ansi(result.output).plain
     for command in ("list", "create", "update", "delete"):
-        assert command in result.output
+        assert command in output
     result = CliRunner().invoke(app, ["register", "--help"])
     assert result.exit_code == 0
-    assert "--connection-id" in result.output
-    assert "--path" in result.output
+    output = Text.from_ansi(result.output).plain
+    assert "--connection-id" in output
+    assert "--path" in output
 
 
 @pytest.mark.asyncio
