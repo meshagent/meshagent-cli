@@ -1,6 +1,8 @@
 import io
 import json
 import tarfile
+import tempfile
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -9,6 +11,7 @@ import zstandard
 from meshagent.cli.oci_archive import (
     BaseImageSource,
     BlobDescriptor,
+    ImagePackError,
     _normalize_layer_media_type,
     build_oci_archive,
     build_oci_archive_to_writer,
@@ -133,8 +136,10 @@ async def test_build_oci_archive_preserves_selected_build_files_when_requested(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("to_writer", [False, True])
 async def test_build_oci_archive_appends_local_layer_to_base_image(
     tmp_path: Path,
+    to_writer: bool,
 ) -> None:
     source_dir = tmp_path / "sample"
     source_dir.mkdir()
@@ -181,15 +186,29 @@ async def test_build_oci_archive_appends_local_layer_to_base_image(
 
     output_path = tmp_path / "dist" / "sample.oci.tar"
 
-    packed_archive = await build_oci_archive(
-        source_dir=source_dir,
-        output_path=output_path,
-        base_image="python:3.13",
-        architecture="amd64",
-        base_source=base_source,
-    )
+    if to_writer:
+        archive_output = io.BytesIO()
+        await build_oci_archive_to_writer(
+            source_dir=source_dir,
+            output_path=output_path,
+            archive_output=archive_output,
+            base_image="python:3.13",
+            architecture="amd64",
+            base_source=base_source,
+        )
+        archive_bytes = archive_output.getvalue()
+        assert not output_path.exists()
+    else:
+        packed_archive = await build_oci_archive(
+            source_dir=source_dir,
+            output_path=output_path,
+            base_image="python:3.13",
+            architecture="amd64",
+            base_source=base_source,
+        )
+        archive_bytes = packed_archive.output_path.read_bytes()
 
-    with tarfile.open(packed_archive.output_path, mode="r") as archive:
+    with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r") as archive:
         index_json = json.loads(_read_member_bytes(archive, "index.json"))
         manifest_descriptor = index_json["manifests"][0]
         manifest_path = f"blobs/sha256/{manifest_descriptor['digest'].split(':', 1)[1]}"
@@ -281,3 +300,95 @@ async def test_build_oci_archive_to_writer_writes_oci_layout(
     with tarfile.open(fileobj=archive_buffer, mode="r:") as archive:
         assert "oci-layout" in archive.getnames()
         assert "index.json" in archive.getnames()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("to_writer", [False, True])
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "absolute",
+        "../sentinel",
+        "nested/../../sentinel",
+        "..\\sentinel",
+        "C:\\sentinel",
+        "nested\x00sentinel",
+        "%2e%2e%2fsentinel",
+        "a" * 63,
+        "a" * 65,
+        "A" * 64,
+        "g" * 64,
+        "a" * 63 + "\n",
+        "a" * 64 + "\n",
+        "a" * 63 + " ",
+        "é" * 64,
+        "",
+    ],
+)
+async def test_build_oci_archive_rejects_unsafe_layer_digest_before_fetch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, to_writer: bool, suffix: str
+) -> None:
+    # Keep both the normal download directory and traversal targets owned by
+    # this test, including when exercising the vulnerable implementation.
+    monkeypatch.setattr(
+        tempfile,
+        "TemporaryDirectory",
+        partial(tempfile.TemporaryDirectory, dir=tmp_path),
+    )
+    sentinel = tmp_path / "sentinel"
+    sentinel.write_bytes(b"original")
+    if suffix == "absolute":
+        suffix = str(sentinel)
+    descriptor = BlobDescriptor(
+        digest=f"sha256:{suffix}",
+        size=9,
+        media_type="application/vnd.oci.image.layer.v1.tar",
+    )
+    fetched: list[Path] = []
+
+    async def fetch_blob_to_path(blob: BlobDescriptor, destination: Path) -> None:
+        assert blob == descriptor
+        fetched.append(destination)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(b"untrusted")
+        # A downloader's later digest rejection must not be the path guard.
+        raise ImagePackError("base image blob digest mismatch")
+
+    base_source = BaseImageSource(
+        architecture="amd64",
+        os_name="linux",
+        variant=None,
+        config={"rootfs": {"type": "layers", "diff_ids": []}},
+        layers=[descriptor],
+        fetch_blob_to_path=fetch_blob_to_path,
+    )
+    source_dir = tmp_path / "source"
+    source_dir.mkdir()
+    (source_dir / "allowed.txt").write_text("allowed")
+    output_path = tmp_path / "result.tar"
+    archive_output = io.BytesIO()
+    with pytest.raises(ImagePackError):
+        if to_writer:
+            await build_oci_archive_to_writer(
+                source_dir=source_dir,
+                output_path=output_path,
+                archive_output=archive_output,
+                base_source=base_source,
+            )
+        else:
+            await build_oci_archive(
+                source_dir=source_dir,
+                output_path=output_path,
+                base_source=base_source,
+            )
+    assert sentinel.read_bytes() == b"original"
+    assert fetched == []
+    assert archive_output.getvalue() == b""
+
+
+@pytest.mark.parametrize("suffix", ["0" * 64, "0123456789abcdef" * 4])
+def test_blob_descriptor_accepts_canonical_sha256(suffix: str) -> None:
+    descriptor = BlobDescriptor(
+        digest=f"sha256:{suffix}", size=0, media_type="application/octet-stream"
+    )
+    assert descriptor.digest_hex == suffix
