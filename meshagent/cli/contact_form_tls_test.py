@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import smtplib
 import socket
 import ssl
 import threading
@@ -149,7 +150,7 @@ def certificates(tmp_path_factory):
 
 
 @contextmanager
-def _smtp_peer(tls_context, *, retry=False):
+def _smtp_peer(tls_context, *, reject_data=False):
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen()
@@ -160,7 +161,7 @@ def _smtp_peer(tls_context, *, retry=False):
 
     def serve():
         try:
-            for attempt in range(2 if retry else 1):
+            for _ in range(1):
                 connection, _ = listener.accept()
                 connection.settimeout(5)
                 commands: list[str] = []
@@ -190,7 +191,7 @@ def _smtp_peer(tls_context, *, retry=False):
                                 pass
                             response = (
                                 b"550 5.7.1 Permission denied\r\n"
-                                if retry and attempt == 0
+                                if reject_data
                                 else b"250 Sent\r\n"
                             )
                             connection.sendall(response)
@@ -281,13 +282,16 @@ def test_contact_form_verifies_smtp_before_authentication(
 
 
 @pytest.mark.parametrize("kind", ["cli", "builder", "bundle"])
-def test_contact_form_retry_reestablishes_verified_tls(kind, certificates, monkeypatch):
+def test_contact_form_does_not_retry_permanent_rejection(
+    kind, certificates, monkeypatch
+):
     module = _load_source(kind)
     ca_path, _, servers = certificates
-    with _smtp_peer(servers["localhost"], retry=True) as (port, conversations):
+    with _smtp_peer(servers["localhost"], reject_data=True) as (port, conversations):
         _configure(monkeypatch, port, ca_path)
-        _send(module, kind)
-    assert len(conversations) == 2
+        with pytest.raises(smtplib.SMTPDataError):
+            _send(module, kind)
+    assert len(conversations) == 1
     for commands in conversations:
         assert (
             commands.index("STARTTLS") < commands.index("AUTH") < commands.index("DATA")
