@@ -3275,7 +3275,9 @@ def test_init_creates_typescript_room_chat_non_interactively(tmp_path) -> None:
     )
     dev_server = (tmp_path / "dev-server.mjs").read_text(encoding="utf-8")
     assert 'from "@meshagent/meshagent-node"' in dev_server
-    assert "attachRoomWebSocketProxy(server" in dev_server
+    assert "attachLocalRoomWebSocketProxy(server" in dev_server
+    assert 'process.env.HOSTNAME || "127.0.0.1"' in dev_server
+    assert "npm update @meshagent/meshagent-node" in readme
     assert "FROM scratch" in dockerfile
     assert "LABEL meshagent.runtime=node" in dockerfile
     assert "COPY --from=build /app/.next/standalone /app" in dockerfile
@@ -3351,6 +3353,10 @@ def test_init_creates_typescript_room_workspace_non_interactively(tmp_path) -> N
     assert "project" not in page_tsx.lower()
     assert "room switch" not in page_tsx.lower()
     assert "does not include project or room switching UI" in readme
+    dev_server = (tmp_path / "dev-server.mjs").read_text(encoding="utf-8")
+    assert "attachLocalRoomWebSocketProxy(server" in dev_server
+    assert 'process.env.HOSTNAME || "127.0.0.1"' in dev_server
+    assert "npm update @meshagent/meshagent-node" in readme
     spec = _assert_runtime_image_mount_deploy_yaml(
         tmp_path,
         runtime="node",

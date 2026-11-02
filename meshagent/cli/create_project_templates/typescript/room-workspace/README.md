@@ -17,6 +17,16 @@ This template intentionally opens the current room directly. It does not include
    relative endpoint while the dev server forwards the websocket upgrade to the
    connected room using the `MESHAGENT_TOKEN` supplied to the process.
 
+   Open the printed loopback URL (by default `http://127.0.0.1:3000`). The proxy
+   accepts only local callers, and browser connections must come from the same
+   origin as that URL. Do not expose this development server through a public
+   reverse proxy or port-forward; use the private deployment below for sharing.
+
+   The dev server requires an SDK that exports `attachLocalRoomWebSocketProxy`.
+   If an older installed SDK lacks that export, run `npm update @meshagent/meshagent-node`
+   after the updated helper has been published. Startup fails before listening
+   with an older helper. Existing lockfiles must also be updated.
+
 2. Start Codex in the same room from another terminal:
 
    ```bash
