@@ -647,9 +647,6 @@ def test_init_creates_python_contact_form_non_interactively(tmp_path) -> None:
     assert "smtp_username_from_meshagent_token" in server_py
     assert "base64.urlsafe_b64decode" in server_py
     assert "Unable to send mail: {detail}" in server_py
-    assert "SMTPDataError" in server_py
-    assert "PRIVATE_MAILBOX_PERMISSION_ERROR" in server_py
-    assert "from_address=to_address" in server_py
     assert 'app.router.add_get("/health", health)' in server_py
     assert 'app.router.add_get("/contact", index)' in server_py
     assert 'app.router.add_post("/contact", submit_contact)' in server_py
@@ -662,8 +659,6 @@ def test_init_creates_python_contact_form_non_interactively(tmp_path) -> None:
     assert "CONTACT_FORM_LOCAL_URL" in server_py
     assert "CONTACT_FORM_OPEN_BROWSER" in server_py
     assert "MESHAGENT_ROOM" in server_py
-    assert "contact-{room_slug_from_name(room_name)}@mail.meshagent.com" in server_py
-    assert "contact@mail.meshagent.com" in server_py
     assert 'DEFAULT_TO_ADDRESS = ""' in server_py
     assert (
         "Set CONTACT_FORM_TO to the address that should receive submissions"
@@ -799,6 +794,11 @@ def test_python_contact_form_smtp_config_uses_meshagent_token_name(
     assert password == token
     assert port == 587
     assert hostname == "mail.meshagent.example"
+    monkeypatch.setenv("MESHAGENT_ROOM", "Contact Room")
+    monkeypatch.setenv("MESHAGENT_MAIL_DOMAIN", "mail.meshagent.example")
+    assert (
+        module.default_from_address() == "contact-contact-room@mail.meshagent.example"
+    )
     assert (
         module.mail_error_message(Exception("(550, b'5.7.1 Permission denied')"))
         == "Unable to send mail: (550, b'5.7.1 Permission denied')"
@@ -811,8 +811,9 @@ def test_python_contact_form_smtp_config_uses_meshagent_token_name(
     )
 
 
-def test_python_contact_form_retries_private_meshagent_mailbox_delivery(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("rejected", [False, True])
+def test_python_contact_form_sends_once_with_original_sender(
+    tmp_path, monkeypatch, rejected
 ) -> None:
     result = CliRunner().invoke(
         create_command,
@@ -863,7 +864,7 @@ def test_python_contact_form_retries_private_meshagent_mailbox_delivery(
 
         def send_message(self, msg, *, from_addr, to_addrs) -> None:
             sends.append((from_addr, list(to_addrs)))
-            if len(sends) == 1:
+            if rejected:
                 raise module.smtplib.SMTPDataError(550, b"5.7.1 Permission denied")
 
     monkeypatch.setattr(module.smtplib, "SMTP", _FakeSMTP)
@@ -876,11 +877,14 @@ def test_python_contact_form_retries_private_meshagent_mailbox_delivery(
         }
     )
 
-    module._send_email(msg, submission_id="retry-test")
+    if rejected:
+        with pytest.raises(module.smtplib.SMTPDataError):
+            module._send_email(msg, submission_id="retry-test")
+    else:
+        module._send_email(msg, submission_id="retry-test")
 
     assert sends == [
         ("contact@mail.meshagent.example", ["owner@example.com"]),
-        ("owner@example.com", ["owner@example.com"]),
     ]
     assert msg["From"] == "contact@mail.meshagent.example"
     assert msg["To"] == "owner@example.com"
