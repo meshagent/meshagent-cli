@@ -2183,24 +2183,6 @@ ContextManagementMode = Literal["auto", "standalone", "none"]
 ProcessToolSearchMode = Literal["room", "agent", "none"]
 LlmDelegationPolicy = Literal["required", "optional"]
 
-
-def _realtime_llm_authorization_token(
-    start_thread: StartThread, policy: LlmDelegationPolicy
-) -> str | None:
-    authorization = start_thread.llm_authorization
-    if authorization is None:
-        if policy == "required":
-            raise RoomException(
-                "LLM authorization is required; refresh authorization and retry the turn."
-            )
-        return None
-    if authorization.is_expired():
-        raise RoomException(
-            "LLM authorization expired; refresh authorization and retry the turn."
-        )
-    return authorization.token
-
-
 ShellCopyEnvOption = Annotated[
     list[str],
     typer.Option(
@@ -6220,8 +6202,11 @@ def build_process_agent(
                     connection = await provider.adapter.create_realtime_connection(
                         protocol=protocol,
                         model=resolved_model,
-                        llm_authorization_token=_realtime_llm_authorization_token(
-                            start_thread, llm_delegation
+                        llm_authorization_token=(
+                            start_thread.llm_authorization.token
+                            if start_thread.llm_authorization is not None
+                            and not start_thread.llm_authorization.is_expired()
+                            else None
                         ),
                     )
                     return AgentRealtimeConnectionInfo(
