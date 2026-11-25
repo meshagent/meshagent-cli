@@ -81,6 +81,8 @@ class BlobDescriptor:
             raise ImagePackError(
                 f"only sha256 blob digests are supported, got {self.digest}"
             )
+        if re.fullmatch(r"[0-9a-f]{64}", digest_hex) is None:
+            raise ImagePackError(f"invalid sha256 blob digest: {self.digest}")
         return digest_hex
 
 

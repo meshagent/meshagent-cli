@@ -608,7 +608,14 @@ def _excel_cell_value(value: Any) -> Any:
 
 
 def _create_excel_workbook(path: str) -> xlsxwriter.Workbook:
-    return xlsxwriter.Workbook(path, {"constant_memory": True})
+    return xlsxwriter.Workbook(
+        path,
+        {
+            "constant_memory": True,
+            "strings_to_formulas": False,
+            "strings_to_urls": False,
+        },
+    )
 
 
 def _write_or_stream_excel_workbook(
@@ -647,15 +654,19 @@ def _write_excel_rows(
     worksheet = workbook.add_worksheet(worksheet_name)
     header_format = workbook.add_format({"bold": True})
     for column_index, field in enumerate(schema):
-        worksheet.write(0, column_index, field.name, header_format)
+        worksheet.write_string(0, column_index, field.name, header_format)
 
     row_index = 1
     for table in tables:
         for row in table.to_pylist():
             for column_index, field in enumerate(schema):
-                worksheet.write(
-                    row_index, column_index, _excel_cell_value(row[field.name])
-                )
+                value = _excel_cell_value(row[field.name])
+                if isinstance(value, str):
+                    # Generic write still interprets {=...} as an array formula
+                    # even when strings_to_formulas is disabled.
+                    worksheet.write_string(row_index, column_index, value)
+                else:
+                    worksheet.write(row_index, column_index, value)
             row_index += 1
 
     if len(schema) > 0:

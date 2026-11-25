@@ -1,11 +1,11 @@
 import { createServer } from "node:http";
-import { attachRoomWebSocketProxy } from "@meshagent/meshagent-node";
+import { attachLocalRoomWebSocketProxy } from "@meshagent/meshagent-node";
 
 process.env.NEXT_TELEMETRY_DISABLED ??= "1";
 
 const { default: next } = await import("next");
 
-const hostname = process.env.HOSTNAME || "0.0.0.0";
+const hostname = process.env.HOSTNAME || "127.0.0.1";
 const port = Number.parseInt(process.env.PORT || "3000", 10);
 
 const app = next({ dev: true, hostname, port });
@@ -18,7 +18,7 @@ const server = createServer((request, response) => {
   handle(request, response);
 });
 
-attachRoomWebSocketProxy(server, {
+attachLocalRoomWebSocketProxy(server, {
   onUnhandledUpgrade(request, socket, head) {
     if (handleUpgrade !== null) {
       handleUpgrade(request, socket, head);
