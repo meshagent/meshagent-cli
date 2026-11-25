@@ -63,6 +63,104 @@ from meshagent.cli.call import _make_call
 app = async_typer.AsyncTyper(help="Manage services for your project")
 
 
+async def _show_service_telemetry(
+    signal: Literal["logs", "traces", "metrics"],
+    project_id: str | None,
+    service_id: str,
+    room: str | None,
+    output: str,
+    attrs: bool,
+) -> None:
+    from meshagent.cli.sessions import (
+        _log_rows,
+        _metric_rows,
+        _print_json,
+        _print_tree_line,
+        _span_tree_lines,
+    )
+
+    client = await get_client()
+    try:
+        records = await client.list_service_telemetry(
+            project_id=await resolve_project_id(project_id=project_id),
+            service_id=service_id,
+            room_name=room,
+            signal=signal,
+        )
+    finally:
+        await client.close()
+
+    if output == "json":
+        _print_json({signal: records})
+    elif not records:
+        typer.echo(f"No {signal} found for service {service_id}")
+    elif signal == "traces":
+        for line in _span_tree_lines(
+            records,
+            trace_id=None,
+            name_filter=None,
+            min_duration_ns=None,
+            include_attrs=attrs,
+        ):
+            _print_tree_line(line)
+    elif signal == "logs":
+        print_json_table(_log_rows(records, include_attrs=attrs))
+    else:
+        print_json_table(
+            _metric_rows(records, include_attrs=attrs, include_buckets=False)
+        )
+
+
+@app.async_command("logs", help="Show service logs")
+async def service_logs(
+    service_id: str,
+    *,
+    project_id: ProjectIdOption,
+    room: Annotated[
+        str | None, typer.Option("--room", help="Room that owns the service")
+    ] = None,
+    output: OutputFormatOption = "table",
+    attrs: Annotated[
+        bool, typer.Option("--attrs", help="Include telemetry attributes")
+    ] = False,
+) -> None:
+    await _show_service_telemetry("logs", project_id, service_id, room, output, attrs)
+
+
+@app.async_command("traces", help="Show service traces")
+async def service_traces(
+    service_id: str,
+    *,
+    project_id: ProjectIdOption,
+    room: Annotated[
+        str | None, typer.Option("--room", help="Room that owns the service")
+    ] = None,
+    output: OutputFormatOption = "table",
+    attrs: Annotated[
+        bool, typer.Option("--attrs", help="Include telemetry attributes")
+    ] = False,
+) -> None:
+    await _show_service_telemetry("traces", project_id, service_id, room, output, attrs)
+
+
+@app.async_command("metrics", help="Show service metrics")
+async def service_metrics(
+    service_id: str,
+    *,
+    project_id: ProjectIdOption,
+    room: Annotated[
+        str | None, typer.Option("--room", help="Room that owns the service")
+    ] = None,
+    output: OutputFormatOption = "table",
+    attrs: Annotated[
+        bool, typer.Option("--attrs", help="Include telemetry attributes")
+    ] = False,
+) -> None:
+    await _show_service_telemetry(
+        "metrics", project_id, service_id, room, output, attrs
+    )
+
+
 class ServiceTemplateValues(RootModel[dict[str, str]]):
     pass
 

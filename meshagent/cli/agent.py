@@ -58,6 +58,13 @@ async def invoke_tool(
             help="How long to wait for the toolkit if the toolkit is not in the room",
         ),
     ] = 30,
+    http: Annotated[
+        bool,
+        typer.Option(
+            "--http",
+            help="Invoke a deployed toolkit over HTTP without joining the room",
+        ),
+    ] = False,
 ):
     """
     Invoke a specific tool from a given toolkit with arguments.
@@ -66,6 +73,29 @@ async def invoke_tool(
     try:
         project_id = await resolve_project_id(project_id=project_id)
         room = resolve_room(room)
+
+        if http:
+            if participant_id is not None or on_behalf_of_id is not None:
+                raise typer.BadParameter("participant IDs require the room protocol")
+            try:
+                payload = json.loads(arguments)
+            except ValueError as error:
+                raise typer.BadParameter("arguments must be a JSON object") from error
+            if not isinstance(payload, dict):
+                raise typer.BadParameter("arguments must be a JSON object")
+            connection = await account_client.connect_room(
+                project_id=project_id, room=room
+            )
+            result = await account_client.invoke_room_toolkit(
+                project_id=project_id,
+                room_name=room,
+                participant_token=connection.jwt,
+                toolkit=toolkit,
+                tool=tool,
+                arguments=payload,
+            )
+            typer.echo(json.dumps(result, indent=2))
+            return
 
         connection = await account_client.connect_room(project_id=project_id, room=room)
 
@@ -113,6 +143,9 @@ async def invoke_tool(
             else:
                 print(json.dumps(_chunk_to_output(response), indent=2, default=str))
     except RoomException as e:
+        if http:
+            typer.echo(str(e), err=True)
+            raise typer.Exit(1) from e
         print(e)
     finally:
         await account_client.close()
@@ -129,6 +162,12 @@ async def list_toolkits_command(
     participant_id: Annotated[
         Optional[str], typer.Option(..., help="Optional participant ID")
     ] = None,
+    http: Annotated[
+        bool,
+        typer.Option(
+            "--http", help="Discover deployed toolkits without joining the room"
+        ),
+    ] = False,
 ):
     """
     List all toolkits (and tools within them) available in the room.
@@ -137,7 +176,19 @@ async def list_toolkits_command(
     try:
         project_id = await resolve_project_id(project_id=project_id)
         room = resolve_room(room)
+        if http and participant_id is not None:
+            raise typer.BadParameter("participant IDs require the room protocol")
         connection = await account_client.connect_room(project_id=project_id, room=room)
+        if http:
+            toolkits = await account_client.list_room_toolkits(
+                project_id=project_id, room_name=room, participant_token=connection.jwt
+            )
+            typer.echo(
+                json.dumps(
+                    [toolkit.model_dump(mode="json") for toolkit in toolkits], indent=2
+                )
+            )
+            return
 
         print("[bold green]Connecting to room...[/bold green]")
         async with RoomClient(
@@ -172,5 +223,10 @@ async def list_toolkits_command(
                 )
             print(json.dumps(output, indent=2))
 
+    except RoomException as error:
+        if not http:
+            raise
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from error
     finally:
         await account_client.close()
