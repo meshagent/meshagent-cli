@@ -33,6 +33,7 @@ def _parse_resource_type(value: str) -> AccessResourceType:
         "repository",
         "feed",
         "secret",
+        "mailbox",
         "service_account",
     }
     if value not in allowed:
@@ -101,6 +102,8 @@ def _parse_roles(values: list[str]) -> list[AccessRole]:
         "manager",
         "list",
         "use_proxy",
+        "owner",
+        "sender",
         "run_service_as",
         "secret_accessor",
         "secret_manager",

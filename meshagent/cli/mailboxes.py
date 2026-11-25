@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Annotated, Optional
 
 import typer
 from aiohttp import ClientResponseError
 from rich import print
+from meshagent.api.mailboxes import MailSendRequest
 
 from meshagent.api.client import (
     Mailbox,
@@ -93,22 +95,20 @@ async def mailbox_create(
             help="Mailbox email address (unique per project)",
         ),
     ],
-    room: Annotated[
-        Optional[str], typer.Option("--room", help="Room name")
-    ] = os.getenv("MESHAGENT_ROOM"),
+    room: Annotated[Optional[str], typer.Option("--room", help="Room name")] = None,
     queue: Annotated[
-        str,
+        str | None,
         typer.Option(
             "--queue",
             "-q",
             help="Queue name to deliver inbound messages to",
         ),
-    ],
+    ] = None,
     public: Annotated[
         bool,
         typer.Option(
             "--public",
-            help="Queue name to deliver inbound messages to",
+            help="Allow incoming mail from outside the room",
         ),
     ] = False,
     annotations: Annotated[
@@ -124,7 +124,9 @@ async def mailbox_create(
     client = await get_client()
     try:
         project_id = await resolve_project_id(project_id)
-        room = resolve_room(room)
+        room = resolve_room(room) if queue is not None else room
+        if (room is None) != (queue is None):
+            raise typer.BadParameter("--room and --queue must be supplied together")
         try:
             parsed_annotations = _parse_annotations(annotations) or {}
             await client.create_mailbox(
@@ -179,7 +181,7 @@ async def mailbox_update(
         bool,
         typer.Option(
             "--public",
-            help="Queue name to deliver inbound messages to",
+            help="Allow incoming mail from outside the room",
         ),
     ] = False,
     annotations: Annotated[
@@ -190,12 +192,22 @@ async def mailbox_update(
             help='annotations in json format {"name":"value"}',
         ),
     ] = None,
+    clear_inbound_route: Annotated[
+        bool, typer.Option("--clear-inbound-route", help="Remove inbound routing.")
+    ] = False,
 ):
     """Update a mailbox routing configuration."""
     client = await get_client()
     try:
         project_id = await resolve_project_id(project_id)
-        room = resolve_room(room)
+        if clear_inbound_route:
+            if room is not None or queue is not None or public:
+                raise typer.BadParameter(
+                    "--clear-inbound-route cannot be combined with --room, --queue, or --public"
+                )
+            room = None
+        else:
+            room = room or os.getenv("MESHAGENT_ROOM")
         # Keep parity with other CLIs: allow partial update by reading existing first
         parsed_annotations = _parse_annotations(annotations)
 
@@ -211,8 +223,9 @@ async def mailbox_update(
                     print(f"[red]{_validation_error_message(exc)}[/]")
                     raise typer.Exit(code=1)
                 raise
-            room = room or mb.room
-            queue = queue or mb.queue
+            if not clear_inbound_route:
+                room = room or mb.room or None
+                queue = queue or mb.queue or None
             parsed_annotations = (
                 parsed_annotations if parsed_annotations is not None else mb.annotations
             )
@@ -239,6 +252,40 @@ async def mailbox_update(
             print(f"[green]Updated mailbox:[/] {address}")
     finally:
         await client.close()
+
+
+@app.async_command("send")
+async def mailbox_send(
+    *,
+    project_id: ProjectIdOption,
+    address: Annotated[str, typer.Argument(help="Mailbox to send from")],
+    to: Annotated[
+        list[str] | None, typer.Option("--to", help="Recipient, repeatable")
+    ] = None,
+    subject: Annotated[str | None, typer.Option("--subject")] = None,
+    text: Annotated[str | None, typer.Option("--text")] = None,
+    html: Annotated[str | None, typer.Option("--html")] = None,
+    request_file: Annotated[
+        Path | None, typer.Option("--request-file", exists=True, dir_okay=False)
+    ] = None,
+) -> None:
+    """Send email from a project mailbox."""
+    async with await get_client() as client:
+        project = client.mailboxes.for_project(
+            project_id=await resolve_project_id(project_id)
+        )
+        try:
+            request = (
+                MailSendRequest.model_validate_json(request_file.read_bytes())
+                if request_file is not None
+                else None
+            )
+            receipt = await project.mailbox(address).send(
+                request, to=to, subject=subject, text=text, html=html
+            )
+        except ValueError as error:
+            raise typer.BadParameter(str(error)) from error
+        typer.echo(receipt.model_dump_json())
 
 
 @app.async_command("get")
