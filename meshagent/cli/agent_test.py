@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from meshagent.api import RoomToolkitDescription
+from meshagent.api.messaging import JsonContent
 from meshagent.cli import agent
 
 
@@ -14,7 +15,7 @@ def test_toolkit_http_commands_do_not_open_room_protocol(monkeypatch, capsys):
                 RoomToolkitDescription(name="helpers", description="", tools=[])
             ]
         ),
-        invoke_room_toolkit=AsyncMock(return_value=["result", None]),
+        invoke_room_toolkit=AsyncMock(return_value=JsonContent(json={"result": None})),
         close=AsyncMock(),
     )
     monkeypatch.setattr(agent, "get_client", AsyncMock(return_value=client))
@@ -43,13 +44,16 @@ def test_toolkit_http_commands_do_not_open_room_protocol(monkeypatch, capsys):
         )
         is None
     )
-    assert json.loads(capsys.readouterr().out) == ["result", None]
+    assert json.loads(capsys.readouterr().out) == {
+        "type": "json",
+        "json": {"result": None},
+    }
     client.invoke_room_toolkit.assert_awaited_once_with(
         project_id="project",
         room_name="support",
         participant_token="room-token",
         toolkit="helpers",
         tool="echo",
-        arguments={"x": 1},
+        input={"x": 1},
     )
     assert client.close.await_count == 2
