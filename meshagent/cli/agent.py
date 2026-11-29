@@ -11,7 +11,7 @@ from meshagent.api import (
     WebSocketClientProtocol,
     RoomException,
 )
-from meshagent.api.messaging import Content, FileContent
+from meshagent.api.messaging import BinaryContent, Content, FileContent
 from meshagent.cli.helper import resolve_project_id
 from meshagent.cli import async_typer
 from meshagent.cli.helper import get_client, resolve_room
@@ -26,7 +26,7 @@ app.add_lazy_command(
 
 def _chunk_to_output(chunk: Content) -> dict:
     payload = chunk.to_json()
-    if isinstance(chunk, FileContent):
+    if isinstance(chunk, (FileContent, BinaryContent)):
         payload = {
             **payload,
             "size_bytes": len(chunk.data),
@@ -92,9 +92,13 @@ async def invoke_tool(
                 participant_token=connection.jwt,
                 toolkit=toolkit,
                 tool=tool,
-                arguments=payload,
+                input=payload,
             )
-            typer.echo(json.dumps(result, indent=2))
+            if isinstance(result, Content):
+                typer.echo(json.dumps(_chunk_to_output(result), indent=2))
+            else:
+                async for chunk in result:
+                    typer.echo(json.dumps(_chunk_to_output(chunk)))
             return
 
         connection = await account_client.connect_room(project_id=project_id, room=room)
