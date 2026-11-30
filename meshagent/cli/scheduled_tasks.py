@@ -80,7 +80,13 @@ def _scheduled_task_table_rows(tasks: list[ScheduledTask]) -> list[dict[str, Any
     for record in _scheduled_task_records(tasks):
         container = record.get("container")
         row = {key: ("" if value is None else value) for key, value in record.items()}
-        row["target"] = "container" if container else "queue"
+        row["target"] = (
+            "script"
+            if record.get("spec", {}).get("script")
+            else "container"
+            if container
+            else "queue"
+        )
         row["container_image"] = (
             container.get("image", "") if isinstance(container, dict) else ""
         )
@@ -151,9 +157,17 @@ def _scheduled_task_run_table_rows(
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for record in _scheduled_task_run_records(runs):
-        rows.append(
-            {key: ("" if value is None else value) for key, value in record.items()}
-        )
+        row = {key: ("" if value is None else value) for key, value in record.items()}
+        if diagnostic := record.get("diagnostic"):
+            locations = ", ".join(
+                f"{frame['line']}:{frame['column']}" for frame in diagnostic["stack"]
+            )
+            row["stack_trace"] = (
+                f"{diagnostic['kind']} ({locations})"
+                if locations
+                else diagnostic["kind"]
+            )
+        rows.append(row)
     return rows
 
 
@@ -375,6 +389,8 @@ async def scheduled_task_runs(
             "completed_at",
             "container_id",
             "error",
+            "error_code",
+            "stack_trace",
         )
     finally:
         await client.close()

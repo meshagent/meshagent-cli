@@ -271,8 +271,8 @@ async def mailbox_send(
 ) -> None:
     """Send email from a project mailbox."""
     async with await get_client() as client:
-        project = client.mailboxes.for_project(
-            project_id=await resolve_project_id(project_id)
+        mailbox = client.mailbox(
+            address, project_id=await resolve_project_id(project_id)
         )
         try:
             request = (
@@ -280,7 +280,7 @@ async def mailbox_send(
                 if request_file is not None
                 else None
             )
-            receipt = await project.mailbox(address).send(
+            receipt = await mailbox.send(
                 request, to=to, subject=subject, text=text, html=html
             )
         except ValueError as error:

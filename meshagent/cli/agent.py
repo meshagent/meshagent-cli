@@ -73,6 +73,7 @@ async def invoke_tool(
     try:
         project_id = await resolve_project_id(project_id=project_id)
         room = resolve_room(room)
+        rest_room = account_client.room(name=room, project_id=project_id)
 
         if http:
             if participant_id is not None or on_behalf_of_id is not None:
@@ -83,17 +84,7 @@ async def invoke_tool(
                 raise typer.BadParameter("arguments must be a JSON object") from error
             if not isinstance(payload, dict):
                 raise typer.BadParameter("arguments must be a JSON object")
-            connection = await account_client.connect_room(
-                project_id=project_id, room=room
-            )
-            result = await account_client.invoke_room_toolkit(
-                project_id=project_id,
-                room_name=room,
-                participant_token=connection.jwt,
-                toolkit=toolkit,
-                tool=tool,
-                input=payload,
-            )
+            result = await rest_room.toolkit(toolkit).invoke(tool, payload)
             if isinstance(result, Content):
                 typer.echo(json.dumps(_chunk_to_output(result), indent=2))
             else:
@@ -101,7 +92,7 @@ async def invoke_tool(
                     typer.echo(json.dumps(_chunk_to_output(chunk)))
             return
 
-        connection = await account_client.connect_room(project_id=project_id, room=room)
+        connection = await rest_room.connect()
 
         print("[bold green]Connecting to room...[/bold green]")
         async with RoomClient(
@@ -180,13 +171,11 @@ async def list_toolkits_command(
     try:
         project_id = await resolve_project_id(project_id=project_id)
         room = resolve_room(room)
+        rest_room = account_client.room(name=room, project_id=project_id)
         if http and participant_id is not None:
             raise typer.BadParameter("participant IDs require the room protocol")
-        connection = await account_client.connect_room(project_id=project_id, room=room)
         if http:
-            toolkits = await account_client.list_room_toolkits(
-                project_id=project_id, room_name=room, participant_token=connection.jwt
-            )
+            toolkits = await rest_room.list_toolkits()
             typer.echo(
                 json.dumps(
                     [toolkit.model_dump(mode="json") for toolkit in toolkits], indent=2
@@ -194,6 +183,7 @@ async def list_toolkits_command(
             )
             return
 
+        connection = await rest_room.connect()
         print("[bold green]Connecting to room...[/bold green]")
         async with RoomClient(
             protocol_factory=WebSocketClientProtocol(
