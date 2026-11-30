@@ -1,5 +1,7 @@
-import pytest
+import json
 from datetime import datetime, timezone
+
+import pytest
 
 from meshagent.api.client import (
     Mailbox,
@@ -9,6 +11,7 @@ from meshagent.api.client import (
     MailboxDeliveryEventsPage,
     MailboxesPage,
 )
+from meshagent.api.mailboxes import MailSubmission
 from meshagent.cli import async_typer, mailboxes
 from meshagent.cli.testing import CliRunner
 
@@ -115,6 +118,58 @@ def test_mailbox_list_rejects_invalid_pagination_values(
 
     assert result.exit_code == 2
     assert option in result.output
+
+
+def test_mailbox_send_selects_the_address_and_project(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeMailbox:
+        async def send(self, request, *, to, subject, text, html):
+            assert request is None
+            assert to == ["recipient@example.test"]
+            assert subject == "Report"
+            assert text == "Ready"
+            assert html is None
+            return MailSubmission(submission_id="submission", messages=[])
+
+    class FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        def mailbox(self, address, *, project_id):
+            assert address == "alerts@example.test"
+            assert project_id == "project-1"
+            return FakeMailbox()
+
+    async def get_client() -> FakeClient:
+        return FakeClient()
+
+    async def resolve_project_id(project_id: str) -> str:
+        return project_id
+
+    monkeypatch.setattr(mailboxes, "get_client", get_client)
+    monkeypatch.setattr(mailboxes, "resolve_project_id", resolve_project_id)
+    result = CliRunner().invoke(
+        async_typer.get_command(mailboxes.app),
+        [
+            "send",
+            "alerts@example.test",
+            "--project-id",
+            "project-1",
+            "--to",
+            "recipient@example.test",
+            "--subject",
+            "Report",
+            "--text",
+            "Ready",
+        ],
+    )
+
+    assert result.exit_code == 0, result.exception
+    assert json.loads(result.output)["submission_id"] == "submission"
 
 
 @pytest.mark.asyncio

@@ -92,16 +92,16 @@ class StorageContext:
         if self.client is None:
             self.client = await get_client()
         if path.target is not None:
-            return self.client.files.for_target(path.target)
+            target = path.target
+            scope = self.client.room if target.kind == "room" else self.client.agent
+            return scope(project_id=target.project_id, name=target.name).files
         project = await resolve_project_id(project_id=self.project_id)
         if path.scheme == "agent" or (path.scheme == "local" and self.agent):
             if not self.agent:
                 raise typer.BadParameter("Provide --agent for agent:// paths")
-            return self.client.files.for_agent(
-                project_id=project, agent_name=self.agent
-            )
+            return self.client.agent(project_id=project, name=self.agent).files
         room = resolve_room(self.room)
-        return self.client.files.for_room(project_id=project, room_name=room)
+        return self.client.room(project_id=project, name=room).files
 
     async def close(self) -> None:
         if self.client is not None:
