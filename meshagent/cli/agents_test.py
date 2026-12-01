@@ -1,5 +1,6 @@
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import typer
@@ -12,7 +13,7 @@ from meshagent.agents.messages import (
     AgentTextContent,
     StartThread,
 )
-from meshagent.api.client import AgentsPage, ManagedAgent
+from meshagent.api.client import AgentsPage, ManagedAgent, Whoami
 from meshagent.api.managed_agents import (
     AllowedOpenAIModel,
     ManagedAgentMetadata,
@@ -450,8 +451,9 @@ async def test_agent_use_command_runs_tui_with_resolved_project(
 
 
 @pytest.mark.asyncio
-async def test_python_tool_test_runs_embedded_source_without_login(
-    monkeypatch, tmp_path, capsys
+@pytest.mark.parametrize("signed_in", [False, True])
+async def test_python_tool_test_runs_embedded_source_with_caller_context(
+    monkeypatch, tmp_path, capsys, signed_in
 ):
     definition = {
         "type": "python",
@@ -462,7 +464,14 @@ async def test_python_tool_test_runs_embedded_source_without_login(
             "required": ["id"],
             "additionalProperties": False,
         },
-        "source": "async def lookup(args): return args",
+        "source": (
+            "async def lookup(args):\n"
+            "    caller = context.caller\n"
+            "    principal = None if caller is None else "
+            "[caller.id, caller.type, caller.name, caller.participant_id]\n"
+            "    return {'input': args, 'caller': principal, "
+            "'delegated': context.on_behalf_of is not None}"
+        ),
     }
     spec = tmp_path / "agent.yaml"
     spec.write_text(
@@ -471,14 +480,26 @@ async def test_python_tool_test_runs_embedded_source_without_login(
         )
     )
 
-    async def unexpected_login():
-        raise AssertionError("plain tools must not require login")
-
-    monkeypatch.setattr(agents, "get_client", unexpected_login)
+    client = SimpleNamespace(
+        token="current-token" if signed_in else None,
+        whoami=AsyncMock(
+            return_value=Whoami(id="user-1", type="user", email="person@example.test")
+        ),
+        close=AsyncMock(),
+    )
+    monkeypatch.setattr(agents, "get_client", AsyncMock(return_value=client))
     await agents.test_python_tool(
         spec=spec, tool="lookup", input_json='{"id":"abc"}', project_id=None
     )
-    assert json.loads(capsys.readouterr().out)["result"] == {"id": "abc"}
+    assert json.loads(capsys.readouterr().out)["result"] == {
+        "input": {"id": "abc"},
+        "caller": ["user-1", "user", "person@example.test", None]
+        if signed_in
+        else None,
+        "delegated": False,
+    }
+    assert client.whoami.await_count == int(signed_in)
+    client.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -518,17 +539,23 @@ async def test_python_tool_test_supplies_proxy_for_secret_headers(
         base_url = "https://api.meshagent.test"
         token = "runtime-token"
 
+        async def whoami(self):
+            return Whoami(
+                id="account-1", type="service_account", email="service@example.test"
+            )
+
         async def close(self):
             pass
 
     async def run_embedded_tool(
-        tool, connections, arguments, environment, proxy, allow_private_http
+        tool, connections, arguments, environment, proxy, allow_private_http, *, caller
     ):
         assert proxy == {
             "base_url": Client.base_url,
             "token": Client.token,
         }
         assert connections["crm"].headers[0].secret.id == "api-key"
+        assert caller.id == "account-1"
         return {"result": {}, "logs": "", "requests": []}
 
     async def get_client():
@@ -573,6 +600,11 @@ async def test_python_tool_test_resolves_secret_environment_with_current_identit
     )
 
     class Client:
+        token = "current-token"
+
+        async def whoami(self):
+            return Whoami(id="user-1", type="user", email="person@example.test")
+
         async def get_service_account_secret(self, **kwargs):
             assert kwargs == {
                 "project_id": "project-1",
@@ -586,9 +618,10 @@ async def test_python_tool_test_resolves_secret_environment_with_current_identit
             pass
 
     async def run_embedded_tool(
-        tool, connections, arguments, environment, proxy, allow_private_http
+        tool, connections, arguments, environment, proxy, allow_private_http, *, caller
     ):
         assert environment == {"API_KEY": "configured-secret"}
+        assert caller.type == "user"
         return {"result": {}, "logs": "", "requests": []}
 
     async def get_client():
@@ -606,9 +639,25 @@ async def test_python_tool_test_resolves_secret_environment_with_current_identit
 
 
 @pytest.mark.asyncio
-async def test_python_tool_test_reports_runner_failure(monkeypatch, tmp_path):
-    from meshagent.api import RoomException
+@pytest.mark.parametrize(
+    ("debug", "kind", "input_json", "code", "status"),
+    [
+        (True, "ValueError", "{}", "tool_execution_failed", 502),
+        (False, "ValueError", "{}", "tool_execution_failed", 502),
+        (True, "PermissionError", "{}", "permission_denied", 403),
+        (False, "ValueError", '{"unexpected":true}', "invalid_request", 400),
+    ],
+)
+async def test_python_tool_test_reports_runner_failure(
+    monkeypatch, tmp_path, debug, kind, input_json, code, status
+):
+    from meshagent.api import RoomToolkitError
 
+    monkeypatch.setattr(
+        agents,
+        "get_client",
+        AsyncMock(return_value=SimpleNamespace(token=None, close=AsyncMock())),
+    )
     spec = tmp_path / "agent.yaml"
     spec.write_text(
         json.dumps(
@@ -624,13 +673,32 @@ async def test_python_tool_test_reports_runner_failure(monkeypatch, tmp_path):
                             "required": [],
                             "additionalProperties": False,
                         },
-                        "source": "async def lookup(args): raise ValueError('bad customer')",
+                        "source": f"async def lookup(args):\n    raise {kind}('private fixture detail')",
                     }
                 ],
             }
         )
     )
-    with pytest.raises(RoomException, match="bad customer"):
+    with pytest.raises(RoomToolkitError) as failed:
         await agents.test_python_tool(
-            spec=spec, tool="lookup", input_json="{}", project_id=None
+            spec=spec,
+            tool="lookup",
+            input_json=input_json,
+            project_id=None,
+            debug=debug,
         )
+    error = failed.value
+    assert error.error_code == code and error.status_code == status
+    assert str(error).startswith(f"Tool lookup failed ({code})")
+    assert "private fixture detail" not in str(error)
+    if status == 400:
+        assert "additionalProperties" in str(error)
+        assert error.content is not None
+        assert "additionalProperties" in error.content.text
+    if debug and status != 400:
+        assert error.diagnostic is not None and error.diagnostic.kind == kind
+        assert error.diagnostic.stack[-1].line == 2
+        assert "tool source, line 2, column" in str(error)
+    else:
+        assert error.diagnostic is None
+        assert kind not in str(error)

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import base64
 import ipaddress
 import json
 import os
@@ -17,15 +19,30 @@ from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
 import jsonschema
 from aiohttp import ClientTimeout
 from aiohttp.abc import AbstractResolver
-from pydantic_monty import NOT_HANDLED, AsyncMonty
+from pydantic_monty import NOT_HANDLED, AsyncMonty, MontyRuntimeError, MontySyntaxError
+from referencing import Registry
 
+from meshagent.api.client import Whoami
+from meshagent.api.error_codes import ErrorCode
 from meshagent.api.http import new_client_session, new_tcp_connector
+from meshagent.api.messaging import (
+    BinaryContent,
+    ErrorContent,
+    FileContent,
+    unpack_content_parts,
+)
 from meshagent.api.managed_agents import (
     ManagedAgentHttpConnection,
     ManagedAgentPythonTool,
 )
+from meshagent.api.scheduled_task_runs import (
+    ScheduledScriptDiagnostic,
+    ScheduledScriptStackFrame,
+)
+from meshagent.api.toolkit_stream import RoomToolkitError
 
 _MAX_BYTES = 1024 * 1024
+_EXECUTION_DEADLINE_SECONDS = 120
 _FORBIDDEN_HEADERS = {
     "host",
     "content-length",
@@ -48,6 +65,23 @@ _FORBIDDEN_HEADERS = {
 }
 _PRELUDE = """
 import json
+from dataclasses import dataclass
+@dataclass(frozen=True)
+class _ToolPrincipal:
+    id: str
+    type: str
+    name: str | None
+    participant_id: str | None
+@dataclass(frozen=True)
+class _InvocationContext:
+    caller: _ToolPrincipal | None
+    on_behalf_of: _ToolPrincipal | None
+_caller_data = json.loads(_meshagent_caller)
+context = _InvocationContext(
+    _ToolPrincipal(_caller_data['id'], _caller_data['type'], _caller_data['email'], None)
+    if _caller_data is not None else None,
+    None,
+)
 class _HttpResponse:
     def __init__(self, response):
         self.status = response['status']
@@ -68,6 +102,106 @@ class _Http:
         return _HttpResponse(response)
 http = _Http()
 """
+
+
+_CONTENT_FIELDS = {
+    "TextContent": ("text: str",),
+    "JsonContent": ("json: object",),
+    "BinaryContent": ("data: bytes", "headers: dict | None = None"),
+    "FileContent": ("data: bytes", "name: str", "mime_type: str"),
+    "LinkContent": ("url: str", "name: str"),
+    "EmptyContent": (),
+    "ErrorContent": ("text: str", "code: int | None = None"),
+}
+_CONTENT_PRELUDE = (
+    "\n".join(
+        "\n".join(
+            ("@dataclass", f"class {name}:", *(f"    {field}" for field in fields))
+        )
+        if fields
+        else f"@dataclass\nclass {name}:\n    pass"
+        for name, fields in _CONTENT_FIELDS.items()
+    )
+    + "\n_meshagent_content_exports = {"
+    + ", ".join(f"{name!r}: {name}" for name in _CONTENT_FIELDS)
+    + """}
+import json as _meshagent_content_json
+def _meshagent_managed_tool_result(value):
+    if isinstance(value, FileContent):
+        return (_meshagent_content_json.dumps({"type": "file", "name": value.name, "mime_type": value.mime_type}), value.data)
+    if isinstance(value, BinaryContent):
+        return (_meshagent_content_json.dumps({"type": "binary", "headers": value.headers or {}}), value.data)
+    if isinstance(value, JsonContent):
+        return _meshagent_content_json.dumps(value.json)
+    if isinstance(value, TextContent):
+        return (_meshagent_content_json.dumps({"type": "text", "text": value.text}), b"")
+    if isinstance(value, LinkContent):
+        return (_meshagent_content_json.dumps({"type": "link", "name": value.name, "url": value.url}), b"")
+    if isinstance(value, ErrorContent):
+        return (_meshagent_content_json.dumps({"type": "error", "text": value.text, "code": value.code}), b"")
+    if isinstance(value, EmptyContent):
+        return (_meshagent_content_json.dumps({"type": "empty"}), b"")
+    return _meshagent_content_json.dumps(value)
+"""
+)
+
+
+def _bind_content_imports(source: str) -> str:
+    """Resolve MeshAgent content imports against the sandbox's classes."""
+    if "meshagent.api" not in source:
+        return source
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return source
+    encoded = source.encode("utf-8")
+    line_starts = [0]
+    for line in encoded.splitlines(keepends=True):
+        line_starts.append(line_starts[-1] + len(line))
+    imports = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        and node.level == 0
+        and node.module in {"meshagent.api", "meshagent.api.messaging"}
+        and all(alias.name in _CONTENT_FIELDS for alias in node.names)
+    ]
+    for node in sorted(
+        imports, key=lambda node: (node.lineno, node.col_offset), reverse=True
+    ):
+        if node.end_lineno is None or node.end_col_offset is None:
+            continue
+        start = line_starts[node.lineno - 1] + node.col_offset
+        end = line_starts[node.end_lineno - 1] + node.end_col_offset
+        bindings = "; ".join(
+            f"{alias.asname or alias.name} = _meshagent_content_exports[{alias.name!r}]"
+            for alias in node.names
+        )
+        encoded = (
+            encoded[:start]
+            + bindings.encode()
+            + b"\n" * (node.end_lineno - node.lineno)
+            + encoded[end:]
+        )
+    return encoded.decode("utf-8")
+
+
+def _decode_tool_result(result: object) -> Any:
+    if isinstance(result, str) and len(result) <= _MAX_BYTES:
+        return json.loads(result)
+    if isinstance(result, tuple) and len(result) == 2:
+        header, data = result
+        if (
+            isinstance(header, str)
+            and isinstance(data, bytes)
+            and len(header.encode("utf-8")) + len(data) <= _MAX_BYTES
+        ):
+            content = unpack_content_parts(json.loads(header), data)
+            output = content.to_json()
+            if isinstance(content, (BinaryContent, FileContent)):
+                output["data"] = base64.b64encode(content.data).decode("ascii")
+            return output
+    raise ValueError("tool result is invalid or exceeds 1 MiB")
 
 
 class _PinnedResolver(AbstractResolver):
@@ -284,9 +418,35 @@ async def run_embedded_tool(
     environment: Mapping[str, str],
     proxy: Mapping[str, str] | None,
     allow_private_http: bool,
+    *,
+    caller: Whoami | None = None,
 ) -> dict[str, Any]:
     """Execute the current source without an external runner installation."""
-    jsonschema.validate(arguments, tool.input_schema)
+    validator = jsonschema.Draft202012Validator(tool.input_schema, registry=Registry())
+    error = next(validator.iter_errors(arguments), None)
+    if error is not None:
+        path = "".join(
+            "/" + str(part).replace("~", "~0").replace("/", "~1")
+            for part in error.absolute_path
+        )
+        location = f"input at {json.dumps(path)}" if path else "input"
+        if error.validator == "required":
+            missing = next(
+                name for name in error.validator_value if name not in error.instance
+            )
+            reason = f"{json.dumps(missing)} is a required property"
+        elif error.validator == "type":
+            reason = f"value is not of type {json.dumps(error.validator_value)}"
+        else:
+            reason = f"violates the {error.validator or 'schema'} constraint"
+        message = f"Tool arguments do not match the input schema: {location}: {reason}"
+        message = message[:1024]
+        raise RoomToolkitError(
+            400,
+            message,
+            "invalid_request",
+            content=ErrorContent(text=message, code=ErrorCode.INVALID_REQUEST),
+        )
     traces: list[dict[str, Any]] = []
     logs: list[str] = []
     calls = 0
@@ -340,7 +500,7 @@ async def run_embedded_tool(
             binary_path=binary_path,
             min_processes=0,
             max_processes=1,
-            request_timeout=30,
+            request_timeout=_EXECUTION_DEADLINE_SECONDS,
         ) as pool:
             async with pool.checkout(
                 script_name=f"{tool.name}.py",
@@ -352,10 +512,19 @@ async def run_embedded_tool(
                     "max_total_sleep_secs": 0,
                 },
             ) as session:
-                await session.feed_run(_PRELUDE)
+                await session.feed_run(
+                    _PRELUDE + _CONTENT_PRELUDE,
+                    inputs={
+                        "_meshagent_caller": (
+                            caller.model_dump_json(include={"id", "type", "email"})
+                            if caller is not None
+                            else "null"
+                        ),
+                    },
+                )
                 program = (
-                    f"{tool.source}\n\nimport json as _meshagent_json\n"
-                    f"_meshagent_json.dumps(await {tool.entrypoint or tool.name}(_meshagent_json.loads(_meshagent_input)))"
+                    f"{_bind_content_imports(tool.source)}\n\nimport json as _meshagent_json\n"
+                    f"_meshagent_managed_tool_result(await {tool.entrypoint or tool.name}(_meshagent_json.loads(_meshagent_input)))"
                 )
                 return await session.feed_run(
                     program,
@@ -365,7 +534,37 @@ async def run_embedded_tool(
                     print_callback=on_print,
                 )
 
-    result = await asyncio.wait_for(execute(), timeout=30)
-    if not isinstance(result, str) or len(result) > _MAX_BYTES:
-        raise ValueError("tool result is invalid or exceeds 1 MiB")
-    return {"result": json.loads(result), "logs": "".join(logs), "requests": traces}
+    try:
+        result = await asyncio.wait_for(execute(), timeout=_EXECUTION_DEADLINE_SECONDS)
+        return {
+            "result": _decode_tool_result(result),
+            "logs": "".join(logs),
+            "requests": traces,
+        }
+    except (MontyRuntimeError, MontySyntaxError) as error:
+        kind = type(error.exception()).__name__
+        source_lines = tool.source.count("\n") + 1
+        diagnostic = ScheduledScriptDiagnostic(
+            kind=kind,
+            stack=[
+                ScheduledScriptStackFrame(line=frame.line, column=frame.column)
+                for frame in error.traceback()[-64:]
+                if frame.filename == "<python-input-1>"
+                and 1 <= frame.line <= source_lines
+            ],
+        )
+        if kind == "PermissionError":
+            raise RoomToolkitError(
+                403, "Permission denied", "permission_denied", diagnostic=diagnostic
+            ) from None
+        raise RoomToolkitError(
+            502, "Tool execution failed", "tool_execution_failed", diagnostic=diagnostic
+        ) from None
+    except Exception as error:
+        kind = "TimeoutError" if isinstance(error, TimeoutError) else "OperationError"
+        raise RoomToolkitError(
+            502,
+            "Tool execution failed",
+            "tool_execution_failed",
+            diagnostic=ScheduledScriptDiagnostic(kind=kind, stack=[]),
+        ) from None

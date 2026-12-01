@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from rich import print
 from rich.markup import escape
 
-from meshagent.api import RoomException
+from meshagent.api import RoomException, RoomToolkitError
 from meshagent.api.client import ManagedAgent
 from meshagent.api.managed_agents import ManagedAgentSpec
 from meshagent.agents.chat_client import ChatThreadSession, WebSocketChatClient
@@ -21,7 +21,12 @@ from meshagent.agents.messages import (
 )
 from meshagent.cli import async_typer
 from meshagent.cli.common_options import OutputFormatOption, ProjectIdOption
-from meshagent.cli.helper import get_client, print_json_table, resolve_project_id
+from meshagent.cli.helper import (
+    format_tool_diagnostic,
+    get_client,
+    print_json_table,
+    resolve_project_id,
+)
 from meshagent.cli.managed_python import run_embedded_tool
 from meshagent.cli.storage import app as storage_app
 
@@ -787,6 +792,9 @@ async def test_python_tool(
             help="Allow local/private HTTP destinations for development",
         ),
     ] = False,
+    debug: Annotated[
+        bool, typer.Option("--debug/--no-debug", help="Show tool diagnostics")
+    ] = True,
 ):
     """Run the current embedded source with live HTTP, without saving or deploying.
 
@@ -799,45 +807,46 @@ async def test_python_tool(
     if selected is None:
         raise RoomException(f"Unknown Python tool: {tool}")
     arguments = _maybe_parse_json_object("input", input_json)
+    caller = None
     proxy = None
-    if any(
-        connection.use_proxy_secret
-        or any(header.secret is not None for header in connection.headers)
-        for connection in configuration.connections.values()
-    ):
-        client = await get_client()
-        try:
-            proxy = {"base_url": client.base_url, "token": client.token}
-        finally:
-            await client.close()
     environment = {}
-    if configuration.environment:
-        client = None
-        try:
-            if any(entry.secret is not None for entry in configuration.environment):
-                project_id = await resolve_project_id(project_id=project_id)
-                client = await get_client()
-            for entry in configuration.environment:
-                if entry.value is not None:
-                    environment[entry.name] = entry.value
-                else:
-                    assert entry.secret is not None and client is not None
-                    secret = await client.get_service_account_secret(
-                        project_id=project_id,
-                        service_account_id="self",
-                        secret_id=entry.secret.id,
-                        include_value=True,
-                    )
-                    if secret.value_base64 is None:
-                        raise RoomException("Environment secret has no value")
-                    import base64
+    client = await get_client()
+    try:
+        token = client.token
+        if token is not None:
+            try:
+                caller = await client.whoami()
+            except RoomException as error:
+                if error.status_code not in (401, 403):
+                    raise
+            if any(
+                connection.use_proxy_secret
+                or any(header.secret is not None for header in connection.headers)
+                for connection in configuration.connections.values()
+            ):
+                proxy = {"base_url": client.base_url, "token": token}
+        if any(entry.secret is not None for entry in configuration.environment):
+            project_id = await resolve_project_id(project_id=project_id)
+        for entry in configuration.environment:
+            if entry.value is not None:
+                environment[entry.name] = entry.value
+            else:
+                assert entry.secret is not None
+                secret = await client.get_service_account_secret(
+                    project_id=project_id,
+                    service_account_id="self",
+                    secret_id=entry.secret.id,
+                    include_value=True,
+                )
+                if secret.value_base64 is None:
+                    raise RoomException("Environment secret has no value")
+                import base64
 
-                    environment[entry.name] = base64.b64decode(
-                        secret.value_base64, validate=True
-                    ).decode("utf-8")
-        finally:
-            if client is not None:
-                await client.close()
+                environment[entry.name] = base64.b64decode(
+                    secret.value_base64, validate=True
+                ).decode("utf-8")
+    finally:
+        await client.close()
     try:
         result = await run_embedded_tool(
             selected,
@@ -846,11 +855,18 @@ async def test_python_tool(
             environment,
             proxy,
             allow_private_http,
+            caller=caller,
         )
-    except Exception as error:
-        message = str(error)
-        for secret in [*environment.values(), proxy["token"] if proxy else ""]:
-            if secret:
-                message = message.replace(secret, "[REDACTED]")
-        raise RoomException(message) from None
+    except RoomToolkitError as error:
+        diagnostic = error.diagnostic if debug else None
+        message = f"Tool {tool} failed ({error.error_code})\n{error}"
+        if diagnostic is not None:
+            message += "\n" + format_tool_diagnostic(diagnostic)
+        raise RoomToolkitError(
+            error.status_code,
+            message,
+            error.error_code,
+            diagnostic=diagnostic,
+            content=error.content,
+        ) from None
     typer.echo(json.dumps(result))

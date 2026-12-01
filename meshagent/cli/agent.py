@@ -10,11 +10,16 @@ from meshagent.api import (
     RoomClient,
     WebSocketClientProtocol,
     RoomException,
+    RoomToolkitError,
 )
 from meshagent.api.messaging import BinaryContent, Content, FileContent
-from meshagent.cli.helper import resolve_project_id
 from meshagent.cli import async_typer
-from meshagent.cli.helper import get_client, resolve_room
+from meshagent.cli.helper import (
+    format_tool_diagnostic,
+    get_client,
+    resolve_project_id,
+    resolve_room,
+)
 
 app = async_typer.LazyTyper(help="Interact with agents and toolkits in a room")
 app.add_lazy_command(
@@ -65,6 +70,9 @@ async def invoke_tool(
             help="Invoke a deployed toolkit over HTTP without joining the room",
         ),
     ] = False,
+    debug: Annotated[
+        bool, typer.Option("--debug/--no-debug", help="Request toolkit diagnostics")
+    ] = True,
 ):
     """
     Invoke a specific tool from a given toolkit with arguments.
@@ -84,7 +92,7 @@ async def invoke_tool(
                 raise typer.BadParameter("arguments must be a JSON object") from error
             if not isinstance(payload, dict):
                 raise typer.BadParameter("arguments must be a JSON object")
-            result = await rest_room.toolkit(toolkit).invoke(tool, payload)
+            result = await rest_room.toolkit(toolkit).invoke(tool, payload, debug=debug)
             if isinstance(result, Content):
                 typer.echo(json.dumps(_chunk_to_output(result), indent=2))
             else:
@@ -130,6 +138,7 @@ async def invoke_tool(
                 input=json.loads(arguments),
                 participant_id=participant_id,
                 on_behalf_of_id=on_behalf_of_id,
+                debug=debug,
             )
             if not isinstance(response, Content):
                 print("[bold green]Tool response stream opened[/bold green]")
@@ -138,10 +147,19 @@ async def invoke_tool(
             else:
                 print(json.dumps(_chunk_to_output(response), indent=2, default=str))
     except RoomException as e:
-        if http:
-            typer.echo(str(e), err=True)
-            raise typer.Exit(1) from e
-        print(e)
+        details = (
+            f"HTTP {e.status_code}"
+            if http
+            else f"room error {e.code}"
+            if e.code is not None
+            else "room protocol"
+        )
+        if isinstance(e, RoomToolkitError) and e.error_code:
+            details = f"{e.error_code}, {details}"
+        typer.echo(f"Toolkit {toolkit}.{tool} failed ({details})\n{e}", err=True)
+        if isinstance(e, RoomToolkitError) and e.diagnostic is not None:
+            typer.echo(format_tool_diagnostic(e.diagnostic), err=True)
+        raise typer.Exit(1) from e
     finally:
         await account_client.close()
 

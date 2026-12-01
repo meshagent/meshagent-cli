@@ -7,6 +7,7 @@ from rich.console import Console
 from rich.table import Table
 
 from meshagent.api import ApiScope, ParticipantToken, RoomClient
+from meshagent.api.scheduled_task_runs import ScheduledScriptDiagnostic
 from meshagent.api.specs.service import (
     ANNOTATION_SERVICE_README,
     ConfigMountSpec,
@@ -312,6 +313,18 @@ async def get_client(*, api_url: str | None = None):
             base_url=resolved_api_url,
             token=access_token,
         )
+
+
+def format_tool_diagnostic(diagnostic: ScheduledScriptDiagnostic) -> str:
+    return "\n".join(
+        [
+            diagnostic.kind,
+            *(
+                f"  tool source, line {frame.line}, column {frame.column}"
+                for frame in diagnostic.stack
+            ),
+        ]
+    )
 
 
 def print_json_table(records: list, *cols, empty: str = "No rows to print"):

@@ -94,3 +94,30 @@ async def test_embedded_tool_secret_header_stays_in_authenticated_proxy():
         ]
     finally:
         await runner.cleanup()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "mime_type", "data", "encoded"),
+    [
+        ("report.pdf", "application/pdf", "%PDF", "JVBERg=="),
+        ("plot.png", "image/png", r"\x89PNG", "iVBORw=="),
+    ],
+)
+async def test_embedded_tool_returns_file_content(name, mime_type, data, encoded):
+    tool = ManagedAgentPythonTool(
+        name="artifact",
+        input_schema={"type": "object"},
+        source=(
+            "async def artifact(args):\n"
+            "    from meshagent.api.messaging import FileContent as Artifact\n"
+            f"    return Artifact(name={name!r}, mime_type={mime_type!r}, data=b'{data}')"
+        ),
+    )
+    result = await run_embedded_tool(tool, {}, {}, {}, None, False)
+    assert result["result"] == {
+        "type": "file",
+        "name": name,
+        "mime_type": mime_type,
+        "data": encoded,
+    }
