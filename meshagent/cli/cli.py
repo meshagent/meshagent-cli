@@ -60,7 +60,7 @@ app = async_typer.LazyTyper(no_args_is_help=True, name="meshagent")
 def _root_callback(ctx: typer.Context) -> None:
     apply_active_profile_api_url_environment()
     _configure_runtime()
-    if ctx.invoked_subcommand == "version":
+    if ctx.invoked_subcommand in {"run", "version"}:
         return
     warn_if_cli_out_of_date()
 
@@ -75,7 +75,7 @@ app.add_lazy_command(
     name="setup",
     module="meshagent.cli.root_commands",
     attribute="setup_command",
-    help="Perform initial login and project activation.",
+    help="Sign in, activate a project, and fund it if needed.",
 )
 app.add_lazy_command(
     name="call",
@@ -134,6 +134,12 @@ app.add_lazy_command(
     module="meshagent.cli.create",
     attribute="create_command",
     help="Create a minimal deployable project",
+)
+app.add_lazy_command(
+    name="run",
+    module="meshagent.cli.deployment",
+    attribute="run_command",
+    help="Run a script from .meshagent/deploy.yaml",
 )
 app.add_lazy_command(
     name="session",
@@ -253,7 +259,7 @@ app.add_lazy_command(
     module="meshagent.cli.image",
     attribute="app",
     command_path=("deploy",),
-    help="Create or update a room service from an image",
+    help="Deploy room services, files, sites, or a container image",
 )
 app.add_lazy_command(
     name="scheduled-task",

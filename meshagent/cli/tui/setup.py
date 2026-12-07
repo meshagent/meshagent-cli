@@ -43,6 +43,9 @@ from textual import events
 from textual.binding import Binding
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
+from textual.worker import Worker
+
+from meshagent.cli.projects import _billing_error_message, _open_billing_url
 
 from .setup_splash_frames import (
     SETUP_SPLASH_VARIANTS,
@@ -66,7 +69,12 @@ SAMPLE_CREATE_OPTION_ID = "__sample_create__"
 SAMPLE_SKIP_OPTION_ID = "__sample_skip__"
 PROJECT_CREATE_OPTION_ID = "__project_create__"
 PROJECT_EXIT_OPTION_ID = "__project_exit__"
+BILLING_CODE_OPTION_ID = "__billing_code__"
+BILLING_CARD_OPTION_ID = "__billing_card__"
+BILLING_OPEN_OPTION_ID = "__billing_open__"
+BILLING_BACK_OPTION_ID = "__billing_back__"
 ERROR_EXIT_OPTION_ID = "__error_exit__"
+BILLING_CHECK_INTERVAL_SECONDS = 3
 
 
 def _tool_proxy_setup_message(*, tool_name: str) -> str:
@@ -191,6 +199,7 @@ class SetupWizardResult:
     message: str | None = None
     project_id: str | None = None
     create_sample: bool = False
+    billing_url: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,6 +213,9 @@ LoginOperation = Callable[[LoginStatusHandler], Awaitable[None]]
 ListProjectsOperation = Callable[[], Awaitable[Sequence[SetupProject]]]
 CreateProjectOperation = Callable[[str], Awaitable[str]]
 ActivateProjectOperation = Callable[[str], Awaitable[str]]
+CheckProjectFundingOperation = Callable[[str], Awaitable[bool]]
+RedeemCodeOperation = Callable[[str, str], Awaitable[None]]
+BillingUrlOperation = Callable[[str], Awaitable[str]]
 HasLlmProxyAccessOperation = Callable[[str], Awaitable[bool]]
 ListExistingCodexProfilesOperation = Callable[[], Awaitable[Sequence[str]]]
 RemoveCodexProfileOperation = Callable[[str], Awaitable[None]]
@@ -219,6 +231,9 @@ SetupMode = Literal[
     "login_progress",
     "projects",
     "project_name",
+    "billing_choice",
+    "billing_code",
+    "billing_checkout",
     "codex_choice",
     "claude_choice",
     "sample_choice",
@@ -306,7 +321,7 @@ class SetupWizardApp(App[None]):
 
     BINDINGS = [
         Binding("ctrl+c", "cancel_setup", "Cancel", priority=True),
-        Binding("escape", "cancel_setup", "Cancel", priority=True),
+        Binding("escape", "go_back", "Back", priority=True),
     ]
 
     def __init__(
@@ -316,6 +331,9 @@ class SetupWizardApp(App[None]):
         list_projects_operation: ListProjectsOperation,
         create_project_operation: CreateProjectOperation,
         activate_project_operation: ActivateProjectOperation,
+        check_project_funding_operation: CheckProjectFundingOperation,
+        redeem_code_operation: RedeemCodeOperation,
+        billing_url_operation: BillingUrlOperation,
         has_llm_proxy_access_operation: HasLlmProxyAccessOperation | None = None,
         active_project_id: str | None = None,
         has_authenticated_session: bool = False,
@@ -341,6 +359,9 @@ class SetupWizardApp(App[None]):
         self._list_projects_operation = list_projects_operation
         self._create_project_operation = create_project_operation
         self._activate_project_operation = activate_project_operation
+        self._check_project_funding_operation = check_project_funding_operation
+        self._redeem_code_operation = redeem_code_operation
+        self._billing_url_operation = billing_url_operation
         self._has_llm_proxy_access_operation = has_llm_proxy_access_operation
         self._active_project_id = active_project_id
         self._has_authenticated_session = has_authenticated_session
@@ -364,6 +385,8 @@ class SetupWizardApp(App[None]):
         self._mode: SetupMode = "intro"
         self._projects: list[SetupProject] = []
         self._selected_project_id: str | None = None
+        self._billing_url: str | None = None
+        self._billing_worker: Worker[None] | None = None
         self._existing_codex_profile_ids: list[str] = []
         self._updated_codex_profile_ids: list[str] = []
         self._removed_codex_profile_ids: list[str] = []
@@ -483,10 +506,18 @@ class SetupWizardApp(App[None]):
         if self._mode == "done":
             return
 
-        self.result = SetupWizardResult(status="canceled", message="Setup canceled.")
+        self.result = SetupWizardResult(
+            status="canceled", message="Setup canceled.", billing_url=self._billing_url
+        )
         if self._login_task is not None and not self._login_task.done():
             self._login_task.cancel()
         self.exit()
+
+    async def action_go_back(self) -> None:
+        if self._mode == "billing_code":
+            self._show_billing_choice()
+        else:
+            await self.action_cancel_setup()
 
     async def on_option_list_option_selected(
         self, event: OptionList.OptionSelected
@@ -532,6 +563,27 @@ class SetupWizardApp(App[None]):
                 self.exit()
                 return
             await self._activate_project(selected_id)
+            return
+
+        if self._mode == "billing_choice":
+            if selected_id == BILLING_CODE_OPTION_ID:
+                self._show_billing_code()
+            elif selected_id == BILLING_CARD_OPTION_ID:
+                await self._start_billing_checkout()
+            return
+
+        if self._mode == "billing_checkout":
+            if selected_id == BILLING_OPEN_OPTION_ID:
+                assert self._billing_url is not None
+                if not await _open_billing_url(self._billing_url):
+                    self._set_error_text(
+                        "Unable to open a browser. Open the URL manually."
+                    )
+            elif selected_id == BILLING_BACK_OPTION_ID:
+                if self._billing_worker is not None:
+                    self._billing_worker.cancel()
+                    self._billing_worker = None
+                self._show_billing_choice()
             return
 
         if self._mode == "codex_choice":
@@ -581,6 +633,8 @@ class SetupWizardApp(App[None]):
         if self._mode == "project_name":
             await self._create_project(entered_value)
             return
+        if self._mode == "billing_code":
+            await self._redeem_billing_code(entered_value)
 
     def _show_login_choice(self) -> None:
         self._mode = "login_choice"
@@ -761,7 +815,131 @@ class SetupWizardApp(App[None]):
         self._selected_project_id = activated_project_id
         self._can_use_llm_proxy = None
 
-        await self._maybe_continue_to_codex_setup()
+        await self._continue_if_funded()
+
+    async def _continue_if_funded(self, *, code_redeemed: bool = False) -> None:
+        assert self._selected_project_id is not None
+        self._set_busy(
+            title="Checking Project Credit",
+            message="Checking whether this project has available credit.",
+            help_text="Please wait.",
+        )
+        try:
+            funded = await self._check_project_funding_operation(
+                self._selected_project_id
+            )
+        except Exception as error:
+            self._show_billing_choice()
+            self._set_error_text(f"Unable to check project credit: {error}")
+            return
+        if funded:
+            await self._maybe_continue_to_codex_setup()
+        else:
+            self._show_billing_choice()
+            if code_redeemed:
+                self._set_error_text(
+                    "Code redeemed. The project still needs a positive balance."
+                )
+
+    def _show_billing_choice(self) -> None:
+        self._mode = "billing_choice"
+        self._clear_error()
+        self._hide_input()
+        self._hide_status()
+        self._hide_url()
+        self._set_text(
+            title="Fund Your Project",
+            message="Add credits to the project to continue setup.",
+            help_text="Use Up/Down and Enter, or press Esc to exit setup.",
+        )
+        self._set_options(
+            options=[
+                Option("Redeem an offer code", id=BILLING_CODE_OPTION_ID),
+                Option("Pay by card", id=BILLING_CARD_OPTION_ID),
+            ]
+        )
+
+    def _show_billing_code(self) -> None:
+        self._mode = "billing_code"
+        self._clear_error()
+        self._hide_options()
+        self._set_text(
+            title="Redeem an Offer Code",
+            message="Enter a code to add credit to this project.",
+            help_text="Press Enter to redeem the code or Esc to go back.",
+        )
+        self._show_input(placeholder="Offer code", password=True)
+
+    async def _redeem_billing_code(self, code: str) -> None:
+        assert self._selected_project_id is not None
+        self._set_busy(
+            title="Redeeming Offer Code",
+            message="Applying the code to this project.",
+            help_text="Please wait.",
+        )
+        try:
+            await self._redeem_code_operation(self._selected_project_id, code)
+        except Exception as error:
+            self._show_billing_code()
+            self._set_error_text(_billing_error_message(error))
+            return
+        await self._continue_if_funded(code_redeemed=True)
+
+    async def _start_billing_checkout(self) -> None:
+        assert self._selected_project_id is not None
+        self._set_busy(
+            title="Preparing Checkout",
+            message="Finding the billing link for this project.",
+            help_text="Please wait.",
+        )
+        try:
+            self._billing_url = await self._billing_url_operation(
+                self._selected_project_id
+            )
+        except Exception as error:
+            self._show_billing_choice()
+            self._set_error_text(
+                f"Unable to get the billing link. {_billing_error_message(error)}"
+            )
+            return
+
+        self._mode = "billing_checkout"
+        self._hide_status()
+        self._set_text(
+            title="Pay by Card",
+            message="Purchase credits in your browser. Setup will continue when the project has credit.",
+            help_text="Open the link here or copy it to another browser.",
+        )
+        if self._url_view is not None:
+            self._url_view.update(
+                Text(self._billing_url, style=f"link {self._billing_url}")
+            )
+            self._url_view.display = True
+        self._set_options(
+            options=[
+                Option("Open checkout in browser", id=BILLING_OPEN_OPTION_ID),
+                Option("Back to funding options", id=BILLING_BACK_OPTION_ID),
+            ]
+        )
+        self._billing_worker = self.run_worker(
+            self._wait_for_project_credit(self._selected_project_id)
+        )
+
+    async def _wait_for_project_credit(self, project_id: str) -> None:
+        while self._mode == "billing_checkout":
+            try:
+                async with asyncio.timeout(10):
+                    funded = await self._check_project_funding_operation(project_id)
+            except Exception as error:
+                self._set_error_text(
+                    f"Unable to check project credit. Retrying. {error}"
+                )
+            else:
+                if funded:
+                    self._billing_worker = None
+                    await self._maybe_continue_to_codex_setup()
+                    return
+            await asyncio.sleep(BILLING_CHECK_INTERVAL_SECONDS)
 
     def _show_codex_choice(self) -> None:
         self._mode = "codex_choice"
@@ -1300,17 +1478,22 @@ class SetupWizardApp(App[None]):
         if self._options_view is not None:
             self._options_view.display = False
 
-    def _show_input(self, *, placeholder: str, value: str = "") -> None:
+    def _show_input(
+        self, *, placeholder: str, value: str = "", password: bool = False
+    ) -> None:
         if self._input_view is None:
             return
         self._input_view.value = value
         self._input_view.placeholder = placeholder
+        self._input_view.password = password
         self._input_view.display = True
         self._input_view.focus()
 
     def _hide_input(self) -> None:
         if self._input_view is not None:
             self._input_view.display = False
+            if self._input_view.password:
+                self._input_view.value = ""
 
     def _show_status(self) -> None:
         if self._status_view is not None:
@@ -1351,7 +1534,7 @@ class SetupWizardApp(App[None]):
     def _set_error_text(self, message: str) -> None:
         if self._error_view is not None:
             self._error_view.display = True
-            self._error_view.update(message)
+            self._error_view.update(Text(message))
 
     def _clear_error(self) -> None:
         if self._error_view is not None:
@@ -1562,6 +1745,9 @@ async def run_setup_wizard_tui(
     list_projects_operation: ListProjectsOperation,
     create_project_operation: CreateProjectOperation,
     activate_project_operation: ActivateProjectOperation,
+    check_project_funding_operation: CheckProjectFundingOperation,
+    redeem_code_operation: RedeemCodeOperation,
+    billing_url_operation: BillingUrlOperation,
     active_project_id: str | None,
     has_llm_proxy_access_operation: HasLlmProxyAccessOperation | None = None,
     has_authenticated_session: bool = False,
@@ -1587,6 +1773,9 @@ async def run_setup_wizard_tui(
         list_projects_operation=list_projects_operation,
         create_project_operation=create_project_operation,
         activate_project_operation=activate_project_operation,
+        check_project_funding_operation=check_project_funding_operation,
+        redeem_code_operation=redeem_code_operation,
+        billing_url_operation=billing_url_operation,
         has_llm_proxy_access_operation=has_llm_proxy_access_operation,
         active_project_id=active_project_id,
         has_authenticated_session=has_authenticated_session,

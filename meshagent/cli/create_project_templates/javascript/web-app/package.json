@@ -1,0 +1,14 @@
+{
+  "name": "meshagent-todos",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@meshagent/meshagent": "__MESHAGENT_CLIENT_VERSION__"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.0"
+  }
+}

@@ -1,12 +1,98 @@
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import typer
 import yaml
+from typer.testing import CliRunner
 
+from meshagent.api import RoomException
 from meshagent.api.client import NotFoundError
-from meshagent.api.client import ProjectInfo, ProjectsPage
+from meshagent.api.client import (
+    Balance,
+    MeshagentDeploymentConfig,
+    ProjectInfo,
+    ProjectsPage,
+)
 from meshagent.cli import projects
+
+
+def test_billing_open_uses_deployment_accounts_and_prints_even_if_launch_fails(
+    monkeypatch,
+):
+    client = SimpleNamespace(
+        get_balance=AsyncMock(return_value=Balance(balance=0)),
+        get_config=AsyncMock(
+            return_value=MeshagentDeploymentConfig.model_validate(
+                {
+                    "domains": {"accounts": "http://localhost:8009"},
+                }
+            )
+        ),
+        close=AsyncMock(),
+    )
+    monkeypatch.setattr(projects, "get_client", AsyncMock(return_value=client))
+    open_browser = AsyncMock(return_value=False)
+    monkeypatch.setattr(projects, "_open_billing_url", open_browser)
+    url = "http://localhost:8009/p/1111111111111111111121/checkout"
+    project_id = "00000000-0000-0000-0000-00000000003a"
+
+    result = CliRunner().invoke(
+        projects.app, ["billing", "open", "--project-id", project_id, "--print-only"]
+    )
+    assert result.exit_code == 0
+    assert result.stdout == f"{url}\n"
+    open_browser.assert_not_awaited()
+
+    result = CliRunner().invoke(
+        projects.app,
+        ["billing", "open", "--project-id", project_id, "--add-card"],
+    )
+    assert result.exit_code == 0
+    assert result.stdout == f"{url}?mode=add-card\n"
+    assert "Open the URL above manually" in result.stderr
+    open_browser.assert_awaited_once_with(f"{url}?mode=add-card")
+
+
+def test_balance_reports_credit_in_dollars(monkeypatch):
+    get_balance = AsyncMock(return_value=Balance(balance=1234))
+    client = SimpleNamespace(get_balance=get_balance, close=AsyncMock())
+    monkeypatch.setattr(projects, "get_client", AsyncMock(return_value=client))
+
+    result = CliRunner().invoke(
+        projects.app, ["billing", "balance", "--project-id", "project-1"]
+    )
+
+    assert result.exit_code == 0
+    assert result.stdout == "USD 12.34\n"
+    get_balance.assert_awaited_once_with("project-1")
+
+
+@pytest.mark.parametrize("command", [["balance"], ["open"], ["redeem", "OFFER"]])
+@pytest.mark.parametrize(
+    "status,message", [(401, "meshagent auth login"), (403, "Billing Manager role")]
+)
+def test_billing_commands_explain_access_errors(monkeypatch, command, status, message):
+    error = RoomException("Access denied", status_code=status)
+    client = SimpleNamespace(
+        get_balance=AsyncMock(side_effect=error),
+        redeem_signup_offer=AsyncMock(side_effect=error),
+        get_config=AsyncMock(),
+        close=AsyncMock(),
+    )
+    monkeypatch.setattr(projects, "get_client", AsyncMock(return_value=client))
+    open_browser = AsyncMock()
+    monkeypatch.setattr(projects, "_open_billing_url", open_browser)
+
+    result = CliRunner().invoke(
+        projects.app, ["billing", *command, "--project-id", "project-1"]
+    )
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert message in result.stderr
+    client.get_config.assert_not_awaited()
+    open_browser.assert_not_awaited()
 
 
 class _FakeClient:

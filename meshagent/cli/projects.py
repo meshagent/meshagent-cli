@@ -1,7 +1,11 @@
+import asyncio
 import sys
+import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
+from uuid import UUID
 
 import typer
 import yaml
@@ -9,7 +13,7 @@ from pydantic import BaseModel, ConfigDict
 from pydantic_yaml import parse_yaml_raw_as
 from rich import print
 
-from meshagent.api import ApiScope
+from meshagent.api import ApiScope, RoomException
 from meshagent.api.client import Meshagent, NotFoundError, ProjectInfo, ProjectsPage
 from meshagent.api.llm_router_config import LlmRouterConfig
 from meshagent.cli import async_typer
@@ -23,6 +27,8 @@ from meshagent.cli.helper import (
 )
 
 app = async_typer.AsyncTyper(help="Manage or activate your meshagent projects")
+billing_app = async_typer.AsyncTyper(help="View project credit and manage billing.")
+app.add_typer(billing_app, name="billing")
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +108,49 @@ async def _create_project_id(
         raise RuntimeError("Project creation did not return a valid id.")
 
     return resolved_project_id
+
+
+def _billing_error_message(error: Exception) -> str:
+    if isinstance(error, RoomException):
+        if error.status_code == 401:
+            return "Run meshagent auth login to access project billing."
+        if error.status_code == 403:
+            return (
+                "You don't have permission to manage billing for this project. "
+                "This action requires the Billing Manager role and an authorized session."
+            )
+    return str(error)
+
+
+async def _project_billing_url(
+    client: Meshagent, project_id: str, *, add_card: bool = False
+) -> str:
+    # The balance endpoint enforces the same billing permission as checkout.
+    await client.get_balance(project_id)
+    domain = (await client.get_config()).domains.accounts
+    if not domain:
+        raise ValueError("This MeshAgent deployment has no configured Accounts URL.")
+    accounts = urlsplit(domain if "://" in domain else f"https://{domain}")
+    if accounts.scheme not in ("http", "https") or not accounts.hostname:
+        raise ValueError("This MeshAgent deployment has an invalid Accounts URL.")
+
+    # MeshAgent Accounts routes use UUIDs encoded with the Flickr Base58 alphabet.
+    alphabet = "123456789abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ"
+    value = UUID(project_id).int
+    digits = []
+    while value:
+        value, digit = divmod(value, len(alphabet))
+        digits.append(alphabet[digit])
+    short_id = "".join(reversed(digits)).rjust(22, alphabet[0])
+    url = f"{accounts.scheme}://{accounts.netloc}/p/{short_id}/checkout"
+    return f"{url}?mode=add-card" if add_card else url
+
+
+async def _open_billing_url(url: str) -> bool:
+    try:
+        return await asyncio.to_thread(webbrowser.open, url)
+    except (OSError, webbrowser.Error):
+        return False
 
 
 def _project_id_from_payload(project: ProjectInfo) -> str:
@@ -187,13 +236,85 @@ async def _run_interactive_activate_prompt(
 
 
 @app.async_command("create", help="Create a new MeshAgent project.")
-async def create(name: str):
+async def create(
+    name: str,
+    offer_code: Annotated[
+        str | None, typer.Option("--offer-code", help="Redeem a code during creation.")
+    ] = None,
+):
     client = await get_client()
     try:
-        result = await client.create_project(name)
+        result = await client.create_project(
+            name, offer_code=offer_code.strip() if offer_code is not None else None
+        )
         print(f"[green]Project created:[/] {result.id}")
+    except RoomException as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=1) from error
     finally:
         await client.close()
+
+
+@billing_app.async_command(
+    "balance", help="Show the project's available credit in USD."
+)
+async def balance(project_id: ProjectIdOption) -> None:
+    resolved_project_id = await resolve_project_id(project_id)
+    client = await get_client()
+    try:
+        result = await client.get_balance(resolved_project_id)
+    except RoomException as error:
+        typer.echo(_billing_error_message(error), err=True)
+        raise typer.Exit(code=1) from error
+    finally:
+        await client.close()
+    typer.echo(f"USD {result.balance / 100:.2f}")
+
+
+@billing_app.async_command("redeem", help="Redeem an offer code for project credit.")
+async def redeem(
+    project_id: ProjectIdOption,
+    code: Annotated[
+        str | None, typer.Argument(help="Offer code. Omit it for a hidden prompt.")
+    ] = None,
+) -> None:
+    resolved_project_id = await resolve_project_id(project_id)
+    if code is None:
+        code = typer.prompt("Offer code", hide_input=True)
+    client = await get_client()
+    try:
+        await client.redeem_signup_offer(resolved_project_id, code.strip())
+    except RoomException as error:
+        typer.echo(_billing_error_message(error), err=True)
+        raise typer.Exit(code=1) from error
+    finally:
+        await client.close()
+    typer.echo("Offer redeemed. Credits were added to the project.")
+
+
+@billing_app.async_command("open", help="Print and open the project's checkout URL.")
+async def open_billing(
+    project_id: ProjectIdOption,
+    print_only: Annotated[
+        bool,
+        typer.Option("--print-only", help="Print the URL without launching a browser."),
+    ] = False,
+    add_card: Annotated[
+        bool, typer.Option("--add-card", help="Link to adding a payment method.")
+    ] = False,
+) -> None:
+    resolved_project_id = await resolve_project_id(project_id)
+    client = await get_client()
+    try:
+        url = await _project_billing_url(client, resolved_project_id, add_card=add_card)
+    except (RoomException, ValueError) as error:
+        typer.echo(_billing_error_message(error), err=True)
+        raise typer.Exit(code=1) from error
+    finally:
+        await client.close()
+    typer.echo(url)
+    if not print_only and not await _open_billing_url(url):
+        typer.echo("Unable to open a browser. Open the URL above manually.", err=True)
 
 
 @app.async_command("list", help="List projects and mark the currently active one.")

@@ -80,7 +80,7 @@ def _setup_command(
         ),
     ] = None,
 ) -> None:
-    """Perform initial login and project activation."""
+    """Sign in, activate a project, and fund it if needed."""
 
     async def runner():
         from meshagent.cli import ask as ask_module, auth_async, projects
@@ -144,6 +144,18 @@ def _setup_command(
         async def activate_project(project_id: str) -> str:
             await set_active_project(project_id)
             return project_id
+
+        async def check_project_funding(project_id: str) -> bool:
+            async with await get_client(api_url=setup_api_url) as client:
+                return (await client.get_project_status(project_id)).enabled
+
+        async def redeem_code(project_id: str, code: str) -> None:
+            async with await get_client(api_url=setup_api_url) as client:
+                await client.redeem_signup_offer(project_id, code)
+
+        async def billing_url(project_id: str) -> str:
+            async with await get_client(api_url=setup_api_url) as client:
+                return await projects._project_billing_url(client, project_id)
 
         async def has_llm_proxy_access(project_id: str) -> bool:
             client = await get_client(api_url=setup_api_url)
@@ -214,6 +226,9 @@ def _setup_command(
             list_projects_operation=list_setup_projects,
             create_project_operation=create_project_from_name,
             activate_project_operation=activate_project,
+            check_project_funding_operation=check_project_funding,
+            redeem_code_operation=redeem_code,
+            billing_url_operation=billing_url,
             has_llm_proxy_access_operation=has_llm_proxy_access,
             active_project_id=await get_active_project(),
             has_authenticated_session=has_authenticated_session,
@@ -238,6 +253,9 @@ def _setup_command(
             clear_claude_operation=(clear_claude if claude_code_available else None),
             default_codex_profile_name=CODEX_DEFAULT_PROFILE_ID,
         )
+
+        if result.billing_url is not None:
+            typer.echo(result.billing_url)
 
         if result.status != "completed" and result.message is not None:
             print(result.message)

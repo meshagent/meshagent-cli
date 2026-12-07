@@ -1,0 +1,7 @@
+version: v1
+kind: Deployment
+sites:
+  - source: site/
+    domain: website.example.com
+    index: true
+    iap: false
