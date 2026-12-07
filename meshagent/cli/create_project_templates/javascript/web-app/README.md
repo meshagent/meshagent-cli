@@ -17,4 +17,6 @@ meshagent deploy describe .
 meshagent deploy . --room todos
 ```
 
-Open the published URL and sign in. The browser SDK uses the site's origin and the IAP session cookie to call the toolkit. The toolkit uses the signed-in caller's room permissions for SQLite. Room access, permission to invoke the toolkit, and SQLite write access are required to add, complete, or delete tasks. The first task initializes the database. The list is shared in the room with callers who have SQLite read access.
+Deploy creates the `room_todos` database and applies the numbered SQL files under `migrations/` before publishing the toolkit and site. Add a new file when changing the schema so existing rooms can upgrade.
+
+Open the published URL and sign in. The browser SDK uses the site's origin and the IAP session cookie to call the toolkit. The toolkit uses the signed-in caller's room permissions for SQLite. Room access, permission to invoke the toolkit, and SQLite write access are required to add, complete, or delete tasks. The list is shared in the room with callers who have SQLite read access.

@@ -6,8 +6,10 @@ const form = document.querySelector("#add-task");
 const title = document.querySelector("#title");
 const status = document.querySelector("#status");
 const list = document.querySelector("#tasks");
+let currentTasks = [];
 
 function render(tasks) {
+  currentTasks = tasks;
   const items = tasks.map((task) => {
     const item = document.createElement("li");
     const label = document.createElement("label");
@@ -42,7 +44,10 @@ async function update(args) {
     const result = await toolkit.invoke("todos", new JsonContent({ json: args }));
     if (result instanceof ErrorContent) throw new Error(result.text);
     if (!(result instanceof JsonContent)) throw new Error("Unexpected toolkit response");
-    render(result.json.tasks);
+    const tasks = result.json.task
+      ? [result.json.task, ...currentTasks].slice(0, 200)
+      : result.json.tasks;
+    render(tasks);
     return true;
   } catch (error) {
     status.textContent = error instanceof Error ? error.message : "Could not reach the todo toolkit.";
@@ -55,7 +60,7 @@ async function update(args) {
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   const text = title.value.trim();
-  if (text && await update({ action: "add", title: text })) title.value = "";
+  if (text && await update({ action: "add", title: text, return_task: true })) title.value = "";
   title.focus();
 });
 

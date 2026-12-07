@@ -4,6 +4,9 @@ scripts:
   postcreate: npm install --no-audit --no-fund
   build: npm run build
   predeploy: npm install --no-audit --no-fund && npm run build
+sqlite:
+  - database: room_todos
+    migrations: migrations/
 services:
   - directory: toolkits/
 sites:

@@ -28,6 +28,7 @@ from meshagent.api.specs.service import (
     ServiceSpec,
 )
 from meshagent.cli.file_sync import LocalTree, destination_path, sync_tree
+from meshagent.cli.sqlite_migrations import DatabaseMigrations, apply_migrations
 from meshagent.cli.async_typer import AsyncTyper, get_command
 
 SITE_ROOT = "meshagent-sites"
@@ -60,11 +61,18 @@ class _SiteSpec(BaseModel):
     iap: bool = False
 
 
+class _MigrationSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    database: str
+    migrations: str
+
+
 class _Manifest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     version: Literal["v1"]
     kind: Literal["Deployment"]
     scripts: dict[str, str] = Field(default_factory=dict)
+    sqlite: list[_MigrationSpec] = Field(default_factory=list)
     services: list[_ServiceFile | _ServiceDirectory] = Field(default_factory=list)
     files: list[_FilesSpec] = Field(default_factory=list)
     sites: list[_SiteSpec] = Field(default_factory=list)
@@ -93,6 +101,7 @@ class Deployment:
     services: list[ServiceSpec]
     files: list[_FileSync]
     sites: list[_Site]
+    migrations: list[DatabaseMigrations]
 
     def describe(self) -> str:
         lines = [f"Deployment: {self.path}"]
@@ -103,6 +112,11 @@ class Deployment:
             for entry in self.files
         )
         lines.extend(f"Site: https://{site.spec.domain}" for site in self.sites)
+        for database in self.migrations:
+            lines.extend(
+                f"SQLite migration: {database.database}/{migration.name}"
+                for migration in database.migrations
+            )
         return "\n".join(lines)
 
 
@@ -112,8 +126,10 @@ class DeploymentPlan:
     spec: _Manifest
 
     def require_resources(self) -> None:
-        if not (self.spec.services or self.spec.files or self.spec.sites):
-            raise ValueError("Specify at least one of services, files, or sites")
+        if not (
+            self.spec.services or self.spec.files or self.spec.sites or self.spec.sqlite
+        ):
+            raise ValueError("Specify services, files, sites, or sqlite")
 
     def prepare(self) -> Deployment:
         try:
@@ -137,6 +153,10 @@ class DeploymentPlan:
                 lines.append(f"Files: {files.source} -> {files.destination or '/'}")
             for site in self.spec.sites:
                 lines.append(f"Site: https://{site.domain} from {site.source}")
+            for migration in self.spec.sqlite:
+                lines.append(
+                    f"SQLite migrations: {migration.database} from {migration.migrations}"
+                )
         if "postdeploy" in scripts:
             lines.append(f"postdeploy: {scripts['postdeploy']}")
         return "\n".join(lines)
@@ -297,7 +317,19 @@ def _prepare(path: Path, manifest: _Manifest) -> Deployment:
         if spec.index and tree.entries.get("index.html") is None:
             raise ValueError(f"Site {domain} requires index.html when index is enabled")
         sites.append(_Site(spec, tree))
-    return Deployment(path, services, files, sites)
+    migrations: list[DatabaseMigrations] = []
+    databases: set[str] = set()
+    for spec in manifest.sqlite:
+        name = spec.database
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", name):
+            raise ValueError(f"Invalid SQLite database name {name!r}")
+        if name in databases:
+            raise ValueError(f"Duplicate SQLite migration database {name!r}")
+        databases.add(name)
+        migrations.append(
+            DatabaseMigrations.read(name, _local_path(root, spec.migrations))
+        )
+    return Deployment(path, services, files, sites, migrations)
 
 
 def _current_content(
@@ -347,6 +379,12 @@ async def apply_deployment(
             current_route = None
         _current_content(current_route, room, site)
         routes[domain] = current_route
+
+    for database in deployment.migrations:
+        count = await apply_migrations(remote_room.sqlite, database)
+        console.print(
+            f"SQLite {database.database}: {count} migrations applied", markup=False
+        )
 
     for file_sync in deployment.files:
         result = await sync_tree(
