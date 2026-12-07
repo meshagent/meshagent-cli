@@ -78,6 +78,9 @@ async def files(monkeypatch) -> AsyncIterator[FilesFixture]:
                         entries[name] = {
                             "name": name,
                             "is_folder": "/" in tail or path in state.directories,
+                            "size": len(state.blobs[path])
+                            if path in state.blobs
+                            else None,
                         }
             return web.json_response({"entries": list(entries.values())})
         if request.method == "PUT":
@@ -121,6 +124,42 @@ async def files(monkeypatch) -> AsyncIterator[FilesFixture]:
         for client in state.clients:
             await client.close()
         await runner.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_sync_skips_identical_files_and_prunes_only_the_requested_folder(
+    files, tmp_path
+):
+    prefix = "/project-1/rooms/docs"
+    files.directories.add(f"{prefix}/data")
+    files.blobs.update(
+        {
+            f"{prefix}/other.txt": b"keep this",
+            f"{prefix}/data/extra.txt": b"extra",
+            f"{prefix}/data/same.txt": b"same",
+            f"{prefix}/data/update.txt": b"old",
+        }
+    )
+    (tmp_path / "same.txt").write_bytes(b"same")
+    (tmp_path / "update.txt").write_bytes(b"new")
+    await storage.storage_sync_command(
+        project_id=None,
+        room="docs",
+        source_path=str(tmp_path),
+        dest_path="room:///data/",
+        delete=True,
+    )
+    assert files.blobs == {
+        f"{prefix}/other.txt": b"keep this",
+        f"{prefix}/data/same.txt": b"same",
+        f"{prefix}/data/update.txt": b"new",
+    }
+    assert [
+        request for request in files.requests if request[0] in {"PUT", "DELETE"}
+    ] == [
+        ("PUT", f"{prefix}/data/update.txt"),
+        ("DELETE", f"{prefix}/data/extra.txt"),
+    ]
 
 
 @pytest.mark.asyncio

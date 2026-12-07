@@ -1,5 +1,8 @@
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
 
 from textual.widgets.option_list import Option
 
@@ -27,6 +30,12 @@ def _new_setup_app(**kwargs) -> SetupWizardApp:
     async def _has_llm_proxy_access_operation(project_id: str) -> bool:
         del project_id
         return True
+
+    async def _redeem_code_operation(project_id: str, code: str) -> None:
+        del project_id, code
+
+    async def _billing_url_operation(project_id: str) -> str:
+        return f"https://accounts.example.test/{project_id}/checkout"
 
     async def _list_existing_codex_profiles_operation() -> list[str]:
         return []
@@ -57,6 +66,11 @@ def _new_setup_app(**kwargs) -> SetupWizardApp:
         list_projects_operation=_list_projects_operation,
         create_project_operation=_create_project_operation,
         activate_project_operation=_activate_project_operation,
+        check_project_funding_operation=kwargs.pop(
+            "check_project_funding_operation", _has_llm_proxy_access_operation
+        ),
+        redeem_code_operation=_redeem_code_operation,
+        billing_url_operation=_billing_url_operation,
         has_llm_proxy_access_operation=_has_llm_proxy_access_operation,
         list_existing_codex_profiles_operation=_list_existing_codex_profiles_operation,
         remove_codex_profile_operation=_remove_codex_profile_operation,
@@ -222,6 +236,50 @@ def test_activate_project_continues_without_api_key_creation(monkeypatch) -> Non
         ("activate_project", "project-123"),
         ("continue_setup", "project-123"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_setup_requires_credit_and_rechecks_after_redeeming_code(
+    monkeypatch,
+) -> None:
+    check = AsyncMock(side_effect=[False, False, True])
+    app = _new_setup_app(check_project_funding_operation=check)
+    redeem = AsyncMock(
+        side_effect=[ValueError("This offer code has already been used."), None, None]
+    )
+    continue_setup = AsyncMock()
+    monkeypatch.setattr(app, "_redeem_code_operation", redeem)
+    monkeypatch.setattr(app, "_maybe_continue_to_codex_setup", continue_setup)
+
+    await app._activate_project("project-123")
+    assert app._mode == "billing_choice"
+    continue_setup.assert_not_awaited()
+
+    await app._redeem_billing_code("USED")
+    assert app._mode == "billing_code"
+    await app._redeem_billing_code("LOW_CREDIT")
+    assert app._mode == "billing_choice"
+    continue_setup.assert_not_awaited()
+
+    await app._redeem_billing_code("VALID")
+    redeem.assert_awaited_with("project-123", "VALID")
+    continue_setup.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_setup_polls_checkout_until_credit_is_available(monkeypatch) -> None:
+    check = AsyncMock(side_effect=[False, OSError("offline"), True])
+    app = _new_setup_app(check_project_funding_operation=check)
+    app._mode = "billing_checkout"
+    continue_setup = AsyncMock()
+    monkeypatch.setattr(app, "_maybe_continue_to_codex_setup", continue_setup)
+    monkeypatch.setattr("meshagent.cli.tui.setup.BILLING_CHECK_INTERVAL_SECONDS", 0)
+
+    await app._wait_for_project_credit("project-123")
+
+    assert check.await_count == 3
+    check.assert_awaited_with("project-123")
+    continue_setup.assert_awaited_once()
 
 
 def test_show_codex_choice_renders_options(monkeypatch) -> None:

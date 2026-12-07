@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Room Todos</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Room Todos</h1>
+    <form id="add-task">
+      <label for="title">New task</label>
+      <div class="add-row">
+        <input id="title" name="title" maxlength="200" required>
+        <button type="submit">Add task</button>
+      </div>
+    </form>
+    <p id="status" role="status">Loading tasks…</p>
+    <ul id="tasks" aria-label="Tasks"></ul>
+  </main>
+</body>
+</html>

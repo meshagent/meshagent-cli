@@ -189,10 +189,10 @@ def test_create_templates_are_self_contained_directories() -> None:
         assert "package-lock.json" not in files
 
 
-def test_npm_create_templates_bootstrap_dev_and_ignore_local_venvs() -> None:
+def test_npm_container_templates_bootstrap_dev_and_ignore_local_venvs() -> None:
     for template in create_module.TEMPLATES.values():
         files = create_module._walk_template_files(template.template_dir)
-        if "package.json" not in files:
+        if "package.json" not in files or "Dockerfile" not in files:
             continue
 
         dockerignore = create_module._read_create_template(
@@ -3743,6 +3743,8 @@ def test_init_launches_tui_when_tty_and_language_or_focus_missing(
         "dart-flutter",
     ]
     assert [choice[0] for choice in captured_focuses] == [
+        "website",
+        "web-app",
         "webserver",
         "backend-agent",
         "chatbot",

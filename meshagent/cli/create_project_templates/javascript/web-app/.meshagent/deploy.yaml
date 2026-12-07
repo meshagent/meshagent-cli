@@ -1,0 +1,16 @@
+version: v1
+kind: Deployment
+scripts:
+  postcreate: npm install --no-audit --no-fund
+  build: npm run build
+  predeploy: npm install --no-audit --no-fund && npm run build
+sqlite:
+  - database: room_todos
+    migrations: migrations/
+services:
+  - directory: toolkits/
+sites:
+  - source: dist/
+    domain: todos.example.com
+    index: true
+    iap: true

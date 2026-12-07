@@ -1,0 +1,54 @@
+version: v1
+kind: Service
+metadata:
+  name: room-todos
+  description: Manage the room's todo list in SQLite.
+toolkit:
+  tools:
+    - type: python
+      name: todos
+      description: List, add, complete, or delete tasks.
+      input_schema:
+        type: object
+        properties:
+          action: {type: string, enum: [list, add, set_done, delete]}
+          title: {type: string, maxLength: 200}
+          id: {type: integer, minimum: 1}
+          done: {type: boolean}
+          return_task: {type: boolean}
+        required: [action]
+        additionalProperties: false
+      source: |
+        from meshagent.api.messaging import ErrorContent
+
+        async def todos(args):
+            database = meshagent.room().sqlite.database("room_todos")
+            action = args["action"]
+
+            if action == "add":
+                title = args.json.get("title", "").strip()
+                if not title:
+                    return ErrorContent(text="Enter a task name.")
+                created = await database.sql(
+                    query="INSERT INTO tasks (title) VALUES (?) RETURNING id, title, done",
+                    params=[title],
+                )
+                if args.json.get("return_task", False):
+                    return {"task": created.to_pylist()[0]}
+            elif action == "set_done":
+                if "id" not in args.json or "done" not in args.json:
+                    return ErrorContent(text="Choose a task and its completion state.")
+                await database.execute_sql_statement(
+                    query="UPDATE tasks SET done = ? WHERE id = ?",
+                    params=[int(args["done"]), args["id"]],
+                )
+            elif action == "delete":
+                if "id" not in args.json:
+                    return ErrorContent(text="Choose a task to delete.")
+                await database.execute_sql_statement(
+                    query="DELETE FROM tasks WHERE id = ?", params=[args["id"]]
+                )
+            rows = await database.sql(
+                query="SELECT id, title, done FROM tasks ORDER BY id DESC LIMIT 200"
+            )
+            return {"tasks": rows.to_pylist()}

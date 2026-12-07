@@ -13,11 +13,14 @@ import typer
 from typer import _click as typer_click
 
 from meshagent.cli import async_typer
+from meshagent.cli.deployment import load_deployment
 from meshagent.cli.meshagent_images import render_meshagent_image_prefix_template
 from meshagent.cli.version import __version__ as MESHAGENT_CLIENT_VERSION
 
 
 WEB_FOCUS = "webserver"
+WEBSITE_FOCUS = "website"
+WEB_APP_FOCUS = "web-app"
 AGENT_FOCUS = "backend-agent"
 CHATBOT_FOCUS = "chatbot"
 ANTHROPIC_CHATBOT_FOCUS = "chatbot-anthropic"
@@ -219,6 +222,16 @@ LANGUAGES: Mapping[str, CreateLanguage] = {
 }
 
 FOCUSES: Mapping[str, CreateFocus] = {
+    WEBSITE_FOCUS: CreateFocus(
+        id=WEBSITE_FOCUS,
+        label="Website",
+        description="Public HTML and CSS served from room storage.",
+    ),
+    WEB_APP_FOCUS: CreateFocus(
+        id=WEB_APP_FOCUS,
+        label="SQLite Todo App",
+        description="Signed-in web app backed by a room toolkit and SQLite.",
+    ),
     WEB_FOCUS: CreateFocus(
         id=WEB_FOCUS,
         label="Web App",
@@ -363,6 +376,22 @@ TEMPLATES: Mapping[tuple[str, str], CreateTemplate] = {
         description="Node.js public HTTP service with a health route.",
         template_dir=_template_dir("javascript", WEB_FOCUS),
         next_steps=NPM_WEBSERVER_NEXT_STEPS,
+    ),
+    ("javascript", WEBSITE_FOCUS): CreateTemplate(
+        language_id="javascript",
+        focus_id=WEBSITE_FOCUS,
+        label="Public Website",
+        description="A public HTML and CSS site served directly from room storage.",
+        template_dir=_template_dir("javascript", WEBSITE_FOCUS),
+        next_steps=("meshagent deploy . --room website",),
+    ),
+    ("javascript", WEB_APP_FOCUS): CreateTemplate(
+        language_id="javascript",
+        focus_id=WEB_APP_FOCUS,
+        label="SQLite Todo App",
+        description="A signed-in todo app backed by a room toolkit and SQLite.",
+        template_dir=_template_dir("javascript", WEB_APP_FOCUS),
+        next_steps=("meshagent deploy . --room todos",),
     ),
     ("javascript", AGENT_FOCUS): CreateTemplate(
         language_id="javascript",
@@ -587,7 +616,8 @@ FOCUS_ALIASES = {
     "roomclient": AGENT_FOCUS,
     "room-client": AGENT_FOCUS,
     "web": WEB_FOCUS,
-    "web-app": WEB_FOCUS,
+    "website": WEBSITE_FOCUS,
+    "web-app": WEB_APP_FOCUS,
     "web_app": WEB_FOCUS,
     "webserver": WEB_FOCUS,
     "web-server": WEB_FOCUS,
@@ -1060,7 +1090,8 @@ def _create_command(
         typer.Option(
             "--focus",
             help=(
-                "Project focus for non-interactive use. Use stable IDs: webserver "
+                "Project focus for non-interactive use. Use stable IDs: website "
+                "(public HTML/CSS), web-app (SQLite Todo App), webserver "
                 "(Web App), backend-agent (Agent Toolkit), chatbot (OpenAI Chatbot), "
                 "chatbot-anthropic (Anthropic Chatbot), chatbot-ui (Agent UI), "
                 "room-chat (Room Chat), room-workspace (Room Workspace), or "
@@ -1081,6 +1112,10 @@ def _create_command(
             ),
         ),
     ] = None,
+    ignore_scripts: Annotated[
+        bool,
+        typer.Option("--ignore-scripts", help="Skip the template's postcreate script."),
+    ] = False,
 ) -> None:
     """Create a minimal project that can be deployed on MeshAgent."""
 
@@ -1123,6 +1158,12 @@ def _create_command(
             typer.echo("  meshagent doctor")
             return
 
+    if (
+        language is None
+        and focus is not None
+        and focus.strip().lower() in {WEBSITE_FOCUS, WEB_APP_FOCUS}
+    ):
+        language = "javascript"
     if _should_launch_tui(
         language=language,
         focus=focus,
@@ -1144,6 +1185,13 @@ def _create_command(
 
     template = _resolve_template(language_id, focus_id)
     _write_template(root, template)
+    if not ignore_scripts:
+        try:
+            deployment = load_deployment(root / ".meshagent/deploy.yaml")
+            if deployment is not None:
+                deployment.run_script("postcreate")
+        except ValueError as error:
+            raise typer_click.exceptions.ClickException(str(error)) from error
     _print_created_report(template=template, enter_project_root=enter_project_root)
 
 

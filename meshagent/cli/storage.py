@@ -26,6 +26,7 @@ from meshagent.api import FilesTarget, Meshagent, TargetFilesClient
 from meshagent.api.client import NotFoundError
 from meshagent.cli import async_typer
 from meshagent.cli.common_options import ProjectIdOption
+from meshagent.cli.file_sync import LocalTree, destination_path, sync_tree
 from meshagent.cli.helper import get_client, resolve_project_id, resolve_room
 
 app = async_typer.AsyncTyper(help="Manage persistent room and managed-agent files")
@@ -308,6 +309,34 @@ async def storage_cp_command(
                 else:
                     shutil.copyfile(item, output)
             print(f"Copied '{item}' to '{dest}'")
+
+
+@app.async_command("sync", help="Sync a local directory to room or agent files.")
+async def storage_sync_command(
+    *,
+    project_id: ProjectIdOption,
+    room: RoomOption = None,
+    agent: AgentOption = None,
+    source_path: Annotated[str, typer.Argument(help="Local source directory.")],
+    dest_path: Annotated[str, typer.Argument(help="Room or agent destination URL.")],
+    delete: Annotated[
+        bool,
+        typer.Option("--delete", help="Remove extra files inside the destination."),
+    ] = False,
+):
+    source, destination = parse_path(source_path), parse_path(dest_path)
+    if source.scheme != "local" or destination.scheme == "local":
+        raise typer.BadParameter(
+            "Provide a local source directory and a room://, agent://, or meshagent:// destination"
+        )
+    try:
+        path = destination_path(destination.path, delete=delete)
+        tree = await asyncio.to_thread(LocalTree.read, Path(source.path).expanduser())
+    except (OSError, ValueError) as error:
+        raise typer.BadParameter(str(error)) from error
+    async with storage_context(project_id, room, agent) as context:
+        files = await context.remote(destination)
+        print(str(await sync_tree(files, tree, path, delete=delete)))
 
 
 @app.async_command("get", help="Print a local, room or agent text file.")

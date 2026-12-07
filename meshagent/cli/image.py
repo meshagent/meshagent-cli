@@ -20,6 +20,8 @@ import typer
 from pydantic import ValidationError
 from pydantic_yaml import parse_yaml_raw_as
 from rich import print
+from rich.console import Console
+from typer._click.exceptions import ClickException, MissingParameter
 import yaml
 
 from meshagent.cli import async_typer
@@ -29,6 +31,7 @@ from meshagent.cli.containers import (
     _stream_build_job_logs_and_wait_for_exit,
     _with_client,
 )
+from meshagent.cli.deployment import apply_deployment, load_deployment
 from meshagent.cli.helper import (
     get_client,
     resolve_api_url,
@@ -4462,6 +4465,14 @@ def describe_deploy(
     root = Path(path).expanduser().resolve() if path is not None else Path.cwd()
     spec_file = _deploy_spec_file_for_source(root)
     values_file = _deploy_values_file_for_source(root)
+    try:
+        deployment = load_deployment(spec_file)
+        description = deployment.describe() if deployment is not None else None
+    except ValueError as error:
+        raise typer.BadParameter(str(error)) from error
+    if description is not None:
+        Console().print(description, markup=False)
+        return
     loaded = _load_deploy_template(spec_file)
     if loaded is None:
         print(f"[yellow]No deploy spec found:[/] {spec_file}")
@@ -4505,11 +4516,12 @@ def describe_deploy(
 @app.async_command(
     "deploy",
     help=(
-        "Create or update a room service from an image, optionally building it "
-        "first. The target room must already exist. If .meshagent/deploy.yaml "
-        "exists, deploy prompts for template values in TUI mode and saves them "
-        "to .meshagent/values.yaml. Use `meshagent deploy describe` to inspect "
-        "the local deploy spec. "
+        "Deploy services, files, sites, or images.\n\n"
+        "The target room must already exist. Use a Deployment manifest for "
+        "services, files, and sites, or --tag for a container image. "
+        "A ServiceTemplate can prompt for template values in TUI mode and save "
+        "them to .meshagent/values.yaml. Use `meshagent deploy describe` to inspect "
+        ".meshagent/deploy.yaml. "
         f"{_DEPLOY_DOCKERFILE_HAPPY_PATH} {_DEPLOY_MISSING_DOCKERFILE_GUIDANCE}"
     ),
     hidden=True,
@@ -4522,23 +4534,22 @@ async def deploy_image(
         Optional[str],
         typer.Argument(
             metavar="PATH",
-            help=("Local directory to use as the Docker build context before deploy."),
+            help="Project directory containing the deploy spec or Docker build context.",
         ),
     ] = None,
     tag: Annotated[
-        str,
+        str | None,
         typer.Option(
-            ...,
             "-t",
             "--tag",
             help=(
-                "Image tag to deploy, e.g. repo/name:tag. When used with PATH, "
+                "Required for container deployments, e.g. repo/name:tag. When used with PATH, "
                 "shorthand <repository>:<tag> and "
                 "<project-key>/<repository>:<tag> resolve against the "
                 "configured MeshAgent registry."
             ),
         ),
-    ],
+    ] = None,
     file_path: Annotated[
         Optional[str],
         typer.Option(
@@ -4770,13 +4781,80 @@ async def deploy_image(
         typer.Option(
             "--wait/--no-wait",
             help=(
-                "Wait for the deployed service to start, stream container logs, "
-                "and verify the route liveness URL when --domain is provided."
+                "Verify manifest services and routes, or wait for a container to "
+                "start, stream its logs, and verify the --domain liveness URL."
             ),
         ),
     ] = True,
 ) -> None:
-    """Create or update a room service from an image."""
+    """Deploy a room manifest or a container image."""
+    try:
+        deployment = load_deployment(
+            _deploy_spec_file_for_source(Path(pack) if pack is not None else None)
+        )
+    except ValueError as error:
+        raise typer.BadParameter(str(error)) from error
+    if deployment is not None:
+        if (
+            tag is not None
+            or file_path is not None
+            or context_path is not None
+            or dockerfile_path is not None
+            or not optimize
+            or cred
+            or builder_name
+            or latest
+            or domain
+            or email
+            or values_file
+            or set_value
+            or extra_port
+            or validation_mode != "default"
+            or template != "agent"
+            or liveness
+            or room_mount
+            or empty_dir_mount
+            or image_mount
+            or env
+            or env_secret
+            or identity
+            or run_as
+            or meshagent_token
+            or not private
+        ):
+            raise typer.BadParameter(
+                "Deployment manifests support only PATH, --project-id, --room, and --wait/--no-wait"
+            )
+        try:
+            deployment.require_resources()
+        except ValueError as error:
+            raise typer.BadParameter(str(error)) from error
+        try:
+            await asyncio.to_thread(deployment.run_script, "predeploy")
+        except ValueError as error:
+            raise ClickException(str(error)) from error
+        try:
+            prepared = await asyncio.to_thread(deployment.prepare)
+        except ValueError as error:
+            raise typer.BadParameter(str(error)) from error
+        resolved_project_id = await resolve_project_id(project_id=project_id)
+        target_room = await _resolve_deploy_room(
+            project_id=resolved_project_id, room=resolve_room(room)
+        )
+        client = await get_client()
+        try:
+            await apply_deployment(
+                client, prepared, resolved_project_id, target_room, wait=wait
+            )
+        finally:
+            await client.close()
+        try:
+            await asyncio.to_thread(deployment.run_script, "postdeploy")
+        except ValueError as error:
+            raise ClickException(str(error)) from error
+        return
+    if tag is None:
+        raise MissingParameter(param_hint="'-t' / '--tag'", param_type="option")
     _warn_legacy_build_path_options(
         context_path=context_path,
         dockerfile_path=dockerfile_path,
