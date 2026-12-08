@@ -7,6 +7,7 @@ from meshagent.api.managed_agents import (
     ManagedAgentHttpConnection,
     ManagedAgentPythonTool,
 )
+from meshagent.cli import managed_python
 from meshagent.cli.managed_python import run_embedded_tool
 
 
@@ -48,7 +49,22 @@ async def test_embedded_tool_environment_uses_explicit_values_only(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_embedded_tool_secret_header_stays_in_authenticated_proxy():
+@pytest.mark.parametrize(("configured", "expected"), [(None, 120), ("45", 45)])
+async def test_embedded_tool_secret_header_stays_in_authenticated_proxy(
+    monkeypatch, configured, expected
+):
+    if configured is None:
+        monkeypatch.delenv("MESHAGENT_MONTY_HTTP_TIMEOUT_SECONDS", raising=False)
+    else:
+        monkeypatch.setenv("MESHAGENT_MONTY_HTTP_TIMEOUT_SECONDS", configured)
+    new_client_session = managed_python.new_client_session
+
+    def check_timeout(*args, timeout, **kwargs):
+        assert timeout.total == expected
+        return new_client_session(*args, timeout=timeout, **kwargs)
+
+    monkeypatch.setattr(managed_python, "new_client_session", check_timeout)
+
     async def proxy(request: web.Request) -> web.Response:
         assert request.headers["Authorization"] == "Bearer current-login-token"
         assert request.query["url"] == "https://api.example.com/customers"
@@ -68,7 +84,8 @@ async def test_embedded_tool_secret_header_stays_in_authenticated_proxy():
     try:
         tool = _tool(
             "async def lookup(args):\n"
-            "    response = await http.request(connection='crm', path='/customers')\n"
+            "    for _ in range(150):\n"
+            "        response = await http.request(connection='crm', path='/customers')\n"
             "    return response.json()"
         )
         connection = ManagedAgentHttpConnection.model_validate(
@@ -89,9 +106,10 @@ async def test_embedded_tool_secret_header_stays_in_authenticated_proxy():
             True,
         )
         assert result["result"] == {"ok": True}
-        assert result["requests"] == [
-            {"method": "GET", "connection": "crm", "status": 200}
-        ]
+        assert (
+            result["requests"]
+            == [{"method": "GET", "connection": "crm", "status": 200}] * 150
+        )
     finally:
         await runner.cleanup()
 
