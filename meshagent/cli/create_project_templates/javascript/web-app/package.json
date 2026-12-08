@@ -6,7 +6,11 @@
     "build": "node build.mjs"
   },
   "dependencies": {
-    "@meshagent/meshagent": "__MESHAGENT_CLIENT_VERSION__"
+    "@meshagent/meshagent": "__MESHAGENT_CLIENT_VERSION__",
+    "@meshagent/meshagent-agents": "__MESHAGENT_CLIENT_VERSION__",
+    "@meshagent/meshagent-tailwind": "__MESHAGENT_CLIENT_VERSION__",
+    "react": "^19.1.8",
+    "react-dom": "^19.1.8"
   },
   "devDependencies": {
     "esbuild": "0.28.0"

@@ -37,7 +37,7 @@ function render(tasks) {
 }
 
 async function update(args) {
-  const controls = document.querySelectorAll("button, input");
+  const controls = document.querySelectorAll("#add-task button, #add-task input, #tasks button, #tasks input");
   controls.forEach((control) => { control.disabled = true; });
   status.textContent = args.action === "list" ? "Loading tasks…" : "Saving…";
   try {
@@ -62,6 +62,47 @@ form.addEventListener("submit", async (event) => {
   const text = title.value.trim();
   if (text && await update({ action: "add", title: text, return_task: true })) title.value = "";
   title.focus();
+});
+
+const assistantLauncher = document.querySelector("#assistant-launcher");
+const assistantPanel = document.querySelector("#assistant-panel");
+const assistantClose = document.querySelector("#assistant-close");
+const assistantStatus = document.querySelector("#assistant-status");
+const assistantChat = document.querySelector("#assistant-chat");
+let assistant;
+
+assistantLauncher.addEventListener("click", async () => {
+  if (assistantPanel.open) {
+    assistantPanel.close();
+    return;
+  }
+
+  assistantPanel.show();
+  assistantLauncher.setAttribute("aria-expanded", "true");
+  assistantClose.focus();
+  if (assistant) return;
+
+  assistantStatus.textContent = "Loading chat…";
+  try {
+    assistant = import("./assistant.js").then(({ mountTodoAssistant }) => {
+      mountTodoAssistant(assistantChat, () => update({ action: "list" }));
+    });
+    await assistant;
+    assistantStatus.textContent = "";
+  } catch {
+    assistant = undefined;
+    assistantStatus.textContent = "Could not load chat. Reload the page to try again.";
+  }
+});
+
+assistantClose.addEventListener("click", () => assistantPanel.close());
+assistantPanel.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !event.defaultPrevented) assistantPanel.close();
+});
+assistantPanel.addEventListener("close", () => {
+  if (assistantPanel.open) return;
+  assistantLauncher.setAttribute("aria-expanded", "false");
+  assistantLauncher.focus();
 });
 
 await update({ action: "list" });

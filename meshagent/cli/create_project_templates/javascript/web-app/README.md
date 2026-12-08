@@ -1,6 +1,6 @@
 # SQLite Todo App
 
-A small HTML and CSS todo list backed by a room toolkit and a SQLite database. The signed-in browser calls the toolkit through the site's origin and the toolkit uses the caller's room permissions.
+A todo list backed by a room toolkit and a SQLite database, with a room-managed assistant that can list and change the tasks. The site signs users in with MeshAgent IAP.
 
 You need Node.js and npm. The `postcreate` hook installs dependencies when you scaffold the project. If you generate it with `--ignore-scripts`, run `npm install` when you're ready. Edit `site/` for the browser app and `toolkits/todos.yaml` for the tool. Use `meshagent run build` to build locally. Deploy installs dependencies and builds through `scripts.predeploy` before it looks for `dist/`. Use the deployed URL to test sign-in and toolkit calls.
 
@@ -17,6 +17,8 @@ meshagent deploy describe .
 meshagent deploy . --room todos
 ```
 
-Deploy creates the `room_todos` database and applies the numbered SQL files under `migrations/` before publishing the toolkit and site. Add a new file when changing the schema so existing rooms can upgrade.
+Deploy applies the numbered SQL files under `migrations/`, configures the toolkit and `todo-assistant`, and publishes the site. Add a new migration file when changing the schema. Edit `agents/todo-assistant.yaml` to select a model available in your project or change the assistant's instructions.
 
 Open the published URL and sign in. The browser SDK uses the site's origin and the IAP session cookie to call the toolkit. The toolkit uses the signed-in caller's room permissions for SQLite. Room access, permission to invoke the toolkit, and SQLite write access are required to add, complete, or delete tasks. The list is shared in the room with callers who have SQLite read access.
+
+Open **Todo assistant** in the bottom-right corner and try “Add a task called Review the room deploy,” then “Show my open tasks.” The panel uses `MultiThreadView` and `AgentThread` from `@meshagent/meshagent-tailwind`. The assistant can invoke `room-todos` through its own allowlist. Its calls carry the signed-in user as `context.on_behalf_of` and use that user's room data permissions for SQLite. The todo list is shared and assistant threads are scoped to each participant.

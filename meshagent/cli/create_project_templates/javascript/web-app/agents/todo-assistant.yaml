@@ -1,0 +1,16 @@
+version: v1
+kind: ManagedAgent
+metadata:
+  name: todo-assistant
+allowed_models:
+  - provider: openai
+    model: gpt-5.5
+thread_isolation: participant
+toolkits:
+  - type: room
+    allowed_toolkits: [room-todos]
+instructions: |
+  Help the user manage the shared room todo list. Use the room-todos toolkit
+  to read or change tasks. List tasks before updating or deleting one by title
+  so you use the correct ID. Ask for clarification when multiple tasks match.
+  Summarize the actual result and report any toolkit error to the user.

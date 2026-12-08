@@ -31,8 +31,11 @@ from meshagent.cli.managed_python import run_embedded_tool
 from meshagent.cli.storage import app as storage_app
 
 app = async_typer.AsyncTyper(
-    help="Create, list, and manage managed agents in a project"
+    help="Create, list, and manage managed agents in a project or room"
 )
+AgentRoomOption = Annotated[
+    str | None, typer.Option("--room", help="Scope the command to this room")
+]
 tools_app = async_typer.AsyncTyper(
     help="Run embedded Python tools locally without deploying"
 )
@@ -52,18 +55,20 @@ async def _list_agents(
     count: int,
     offset: int,
     filter: str | None,
+    room_name: str | None = None,
 ) -> list[ManagedAgent]:
     agents: list[ManagedAgent] = []
     continuation_token: str | None = None
     # The "my" view is paged in access-object order, so exhaust it before applying
     # the CLI's global name ordering and offset.
     while True:
+        scope = {"view": "my"} if room_name is None else {"room_name": room_name}
         page = await account_client.list_agents_page(
             project_id=project_id,
             page_size=100,
             continuation_token=continuation_token,
             filter=filter,
-            view="my",
+            **scope,
         )
         agents.extend(page.agents)
         continuation_token = page.continuation_token
@@ -122,12 +127,16 @@ async def _resolve_agent_id_or_fail(
     project_id: str,
     agent_id: Optional[str],
     agent_name: Optional[str],
+    room_name: str | None = None,
 ) -> str:
     if agent_id:
         return agent_id
     if not agent_name:
         raise RoomException("You must provide either --id or --name.")
-    agent = await account_client.get_agent(project_id=project_id, name=agent_name)
+    scope = {} if room_name is None else {"room_name": room_name}
+    agent = await account_client.get_agent(
+        project_id=project_id, name=agent_name, **scope
+    )
     return agent.id
 
 
@@ -398,10 +407,12 @@ async def _open_agent_use_chat_session(
     thread_path: str | None,
     load: bool,
     since_turn: str | None,
+    room_name: str | None = None,
 ) -> ChatThreadSession:
     connection = await account_client.connect_agent(
         project_id=project_id,
         agent=agent_name,
+        **({} if room_name is None else {"room_name": room_name}),
     )
     websocket_client = WebSocketChatClient(
         url=connection.agent_url,
@@ -447,6 +458,7 @@ async def _run_agent_use_tui(
     load: bool,
     since_turn: str | None,
     output: Literal["text", "json"],
+    room_name: str | None = None,
 ) -> None:
     from meshagent.cli import ask as ask_module
     from meshagent.cli import process as process_module
@@ -471,6 +483,7 @@ async def _run_agent_use_tui(
             thread_path=thread_path,
             load=load,
             since_turn=since_turn,
+            **({} if room_name is None else {"room_name": room_name}),
         )
         session = _AgentUseSession(chat_client=chat_session)
         if chat_session.has_thread_path:
@@ -532,7 +545,7 @@ async def _run_agent_use_tui(
         await _close_agent_use_chat_session(chat_session)
 
 
-@app.async_command("create", help="Create a managed agent in the project.")
+@app.async_command("create", help="Create a managed agent in the project or a room.")
 async def agent_create_command(
     *,
     project_id: ProjectIdOption,
@@ -549,6 +562,7 @@ async def agent_create_command(
     if_not_exists: Annotated[
         bool, typer.Option(help="Do not error if the agent already exists")
     ] = False,
+    room_name: AgentRoomOption = None,
 ):
     account_client = await get_client()
     try:
@@ -560,10 +574,12 @@ async def agent_create_command(
             )
 
         print(f"[bold green]Creating agent {configuration_obj.name}[/bold green]")
+        scope = {} if room_name is None else {"room_name": room_name}
         agent = await account_client.create_agent(
             project_id=project_id,
             configuration=configuration_obj,
             if_not_exists=if_not_exists,
+            **scope,
         )
         print(json.dumps(agent.model_dump(mode="json"), indent=2))
     except RoomException as ex:
@@ -573,22 +589,33 @@ async def agent_create_command(
         await account_client.close()
 
 
-@app.async_command("delete", help="Delete a managed agent from the project.")
+@app.async_command("delete", help="Delete a managed agent from the project or a room.")
 async def agent_delete_command(
     *,
     project_id: ProjectIdOption,
     id: Annotated[Optional[str], typer.Option(help="Agent ID (preferred)")] = None,
     name: Annotated[Optional[str], typer.Option(help="Agent name")] = None,
+    room_name: AgentRoomOption = None,
 ):
     account_client = await get_client()
     try:
         project_id = await resolve_project_id(project_id=project_id)
         agent_id = await _resolve_agent_id_or_fail(
-            account_client, project_id=project_id, agent_id=id, agent_name=name
+            account_client,
+            project_id=project_id,
+            agent_id=id,
+            agent_name=name,
+            room_name=room_name,
         )
         print(f"[bold yellow]Deleting agent id={agent_id}...[/bold yellow]")
-        await account_client.delete_agent(project_id=project_id, agent_id=agent_id)
-        print("[bold cyan]Agent deleted.[/bold cyan]")
+        scope = {} if room_name is None else {"room_name": room_name}
+        await account_client.delete_agent(
+            project_id=project_id, agent_id=agent_id, **scope
+        )
+        if room_name is None:
+            print("[bold cyan]Agent deleted.[/bold cyan]")
+        else:
+            print("[bold cyan]Agent deletion requested.[/bold cyan]")
     except RoomException as ex:
         print(f"[red]{ex}[/red]")
         raise typer.Exit(1)
@@ -613,24 +640,33 @@ async def agent_update_command(
             help="Thread isolation mode for the managed agent",
         ),
     ] = None,
+    room_name: AgentRoomOption = None,
 ):
     account_client = await get_client()
     try:
         project_id = await resolve_project_id(project_id=project_id)
         agent_id = await _resolve_agent_id_or_fail(
-            account_client, project_id=project_id, agent_id=id, agent_name=name
+            account_client,
+            project_id=project_id,
+            agent_id=id,
+            agent_name=name,
+            room_name=room_name,
         )
         configuration_obj = _parse_agent_write_configuration(configuration)
+        if room_name is not None and configuration_obj.id is None:
+            configuration_obj = configuration_obj.model_copy(update={"id": agent_id})
         if thread_isolation is not None:
             configuration_obj = configuration_obj.model_copy(
                 update={"thread_isolation": thread_isolation}
             )
 
         print(f"[bold green]Updating agent id={agent_id}...[/bold green]")
+        scope = {} if room_name is None else {"room_name": room_name}
         await account_client.update_agent(
             project_id=project_id,
             agent_id=agent_id,
             configuration=configuration_obj,
+            **scope,
         )
         print("[bold cyan]Agent updated.[/bold cyan]")
     except RoomException as ex:
@@ -640,7 +676,7 @@ async def agent_update_command(
         await account_client.close()
 
 
-@app.async_command("list", help="List managed agents in the project.")
+@app.async_command("list", help="List managed agents in the project or a room.")
 async def agent_list_command(
     *,
     project_id: ProjectIdOption,
@@ -662,6 +698,7 @@ async def agent_list_command(
         Optional[str],
         typer.Option("--filter", help="Lowercase contains filter for agent names"),
     ] = None,
+    room_name: AgentRoomOption = None,
 ):
     if order_by != "agent_name":
         raise typer.BadParameter(
@@ -678,6 +715,7 @@ async def agent_list_command(
             count=agent_count,
             offset=offset,
             filter=filter,
+            room_name=room_name,
         )
         output = [
             {
@@ -705,12 +743,16 @@ async def agent_get_command(
     *,
     project_id: ProjectIdOption,
     name: Annotated[str, typer.Option(..., help="Agent name")],
+    room_name: AgentRoomOption = None,
 ):
     account_client = await get_client()
     try:
         project_id = await resolve_project_id(project_id=project_id)
         print(f"[bold green]Fetching agent '{name}'...[/bold green]")
-        agent = await account_client.get_agent(project_id=project_id, name=name)
+        scope = {} if room_name is None else {"room_name": room_name}
+        agent = await account_client.get_agent(
+            project_id=project_id, name=name, **scope
+        )
         print(json.dumps(agent.model_dump(mode="json"), indent=2))
     except RoomException as ex:
         print(f"[red]{ex}[/red]")
@@ -750,6 +792,7 @@ async def agent_use_command(
         Literal["text", "json"],
         typer.Option("--output", "-o", help="Output format for one-shot messages"),
     ] = "text",
+    room_name: AgentRoomOption = None,
 ):
     account_client = await get_client()
     try:
@@ -767,6 +810,7 @@ async def agent_use_command(
             load=load,
             since_turn=since_turn,
             output=o,
+            **({} if room_name is None else {"room_name": room_name}),
         )
     except RoomException as ex:
         print(f"[red]{ex}[/red]")

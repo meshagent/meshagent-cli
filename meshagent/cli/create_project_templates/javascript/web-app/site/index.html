@@ -4,21 +4,35 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Room Todos</title>
+  <link rel="stylesheet" href="./agent-ui.css">
   <link rel="stylesheet" href="./styles.css">
   <script type="module" src="./app.js"></script>
 </head>
 <body>
   <main>
-    <h1>Room Todos</h1>
-    <form id="add-task">
-      <label for="title">New task</label>
-      <div class="add-row">
-        <input id="title" name="title" maxlength="200" required>
-        <button type="submit">Add task</button>
-      </div>
-    </form>
-    <p id="status" role="status">Loading tasks…</p>
-    <ul id="tasks" aria-label="Tasks"></ul>
+    <h1 id="page-heading">Room Todos</h1>
+    <section id="tasks-panel" aria-labelledby="page-heading">
+      <form id="add-task">
+        <label for="title">New task</label>
+        <div class="add-row">
+          <input id="title" name="title" maxlength="200" required>
+          <button type="submit">Add task</button>
+        </div>
+      </form>
+      <p id="status" role="status">Loading tasks…</p>
+      <ul id="tasks" aria-label="Tasks"></ul>
+    </section>
   </main>
+  <button id="assistant-launcher" type="button" aria-controls="assistant-panel" aria-expanded="false" aria-haspopup="dialog">
+    Todo assistant
+  </button>
+  <dialog id="assistant-panel" aria-labelledby="assistant-heading">
+    <header>
+      <h2 id="assistant-heading">Todo assistant</h2>
+      <button id="assistant-close" type="button" aria-label="Close chat">×</button>
+    </header>
+    <p id="assistant-status" role="status"></p>
+    <div id="assistant-chat"></div>
+  </dialog>
 </body>
 </html>

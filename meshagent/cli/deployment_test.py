@@ -64,6 +64,38 @@ def test_describe_and_reject_duplicate_services(deployment: Path):
     assert "duplicate service name" in invalid.output
 
 
+def test_describe_room_agents_and_reject_duplicate_names(deployment: Path):
+    manifest = deployment / ".meshagent/deploy.yaml"
+    manifest.write_text(
+        manifest.read_text() + "agents:\n  - file: agent.yaml\n  - directory: agents\n"
+    )
+    (deployment / "agents").mkdir()
+    spec = """version: v1
+kind: ManagedAgent
+metadata:
+  name: assistant
+allowed_models:
+  - provider: openai
+    model: gpt-4.1
+"""
+    (deployment / "agent.yaml").write_text(spec)
+    second = deployment / "agents/second.yml"
+    second.write_text(spec.replace("assistant", "second"))
+    runner = CliRunner()
+
+    described = runner.invoke(cli.app, ["deploy", "describe", str(deployment)])
+    assert described.exit_code == 0, described.exception
+    assert "Agent: assistant" in described.output
+    assert "Agent: second" in described.output
+
+    second.write_text(spec)
+    invalid = runner.invoke(cli.app, ["deploy", "describe", str(deployment)])
+    assert invalid.exit_code == 2
+    assert "Duplicate managed agent name 'assistant'" in " ".join(
+        invalid.output.replace("│", " ").split()
+    )
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell commands")
 def test_run_named_script_and_its_lifecycle_from_a_subdirectory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

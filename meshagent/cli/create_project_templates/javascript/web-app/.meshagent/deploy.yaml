@@ -9,6 +9,8 @@ sqlite:
     migrations: migrations/
 services:
   - directory: toolkits/
+agents:
+  - file: agents/todo-assistant.yaml
 sites:
   - source: dist/
     domain: todos.example.com

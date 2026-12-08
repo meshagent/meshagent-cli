@@ -259,7 +259,7 @@ app.add_lazy_command(
     module="meshagent.cli.image",
     attribute="app",
     command_path=("deploy",),
-    help="Deploy room services, files, sites, or a container image",
+    help="Deploy room services, agents, files, sites, or a container image",
 )
 app.add_lazy_command(
     name="scheduled-task",
