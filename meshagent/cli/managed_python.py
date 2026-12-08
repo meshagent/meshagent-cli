@@ -42,7 +42,10 @@ from meshagent.api.scheduled_task_runs import (
 from meshagent.api.toolkit_stream import RoomToolkitError
 
 _MAX_BYTES = 1024 * 1024
+_MAX_RECORDED_HTTP_REQUESTS = 4096
 _EXECUTION_DEADLINE_SECONDS = 120
+_HTTP_TIMEOUT_ENV = "MESHAGENT_MONTY_HTTP_TIMEOUT_SECONDS"
+_DEFAULT_HTTP_TIMEOUT_SECONDS = 120
 _FORBIDDEN_HEADERS = {
     "host",
     "content-length",
@@ -281,6 +284,22 @@ async def _public_addresses(host: str, port: int) -> list[tuple[int, str]]:
     return addresses
 
 
+def _http_timeout_seconds() -> int:
+    configured = os.getenv(_HTTP_TIMEOUT_ENV)
+    if configured is None:
+        return _DEFAULT_HTTP_TIMEOUT_SECONDS
+    configured = configured.strip()
+    if re.fullmatch(r"\+?[0-9]+", configured):
+        try:
+            timeout = int(configured)
+        except ValueError:
+            pass
+        else:
+            if 1 <= timeout <= 2**32 - 1:
+                return timeout
+    raise ValueError(f"{_HTTP_TIMEOUT_ENV} must be a positive integer in seconds")
+
+
 async def _http_request(
     request: Mapping[str, Any],
     connections: Mapping[str, ManagedAgentHttpConnection],
@@ -377,7 +396,7 @@ async def _http_request(
     )
     options = {"connector": connector} if connector is not None else {}
     async with new_client_session(
-        timeout=ClientTimeout(total=15), trust_env=False, **options
+        timeout=ClientTimeout(total=_http_timeout_seconds()), trust_env=False, **options
     ) as client:
         try:
             async with client.request(
@@ -388,9 +407,11 @@ async def _http_request(
                 json=json_body,
                 allow_redirects=False,
             ) as response:
-                content = await response.content.read(_MAX_BYTES + 1)
-                if len(content) > _MAX_BYTES:
-                    raise ValueError("HTTP response exceeds 1 MiB")
+                content = bytearray()
+                async for chunk in response.content.iter_chunked(64 * 1024):
+                    if len(content) + len(chunk) > _MAX_BYTES:
+                        raise ValueError("HTTP response exceeds 1 MiB")
+                    content.extend(chunk)
                 value = {
                     "status": response.status,
                     "headers": {
@@ -449,13 +470,8 @@ async def run_embedded_tool(
         )
     traces: list[dict[str, Any]] = []
     logs: list[str] = []
-    calls = 0
 
     async def host_http(encoded: str) -> str:
-        nonlocal calls
-        calls += 1
-        if calls > 32:
-            return json.dumps({"error": "tool exceeded 32 HTTP requests"})
         if len(encoded) > _MAX_BYTES:
             return json.dumps({"error": "HTTP request exceeds 1 MiB"})
         try:
@@ -465,7 +481,8 @@ async def run_embedded_tool(
             value, trace = await _http_request(
                 request, connections, proxy, allow_private_http
             )
-            traces.append(trace)
+            if len(traces) < _MAX_RECORDED_HTTP_REQUESTS:
+                traces.append(trace)
             return json.dumps(value)
         except (ValueError, KeyError, TypeError) as error:
             return json.dumps({"error": str(error)})
@@ -508,7 +525,8 @@ async def run_embedded_tool(
                     "max_feed_duration_secs": 30,
                     "max_turn_duration_secs": 10,
                     "max_memory": 64 * 1024 * 1024,
-                    "max_suspensions": 128,
+                    # Monty requires a finite value. The deadline bounds host calls.
+                    "max_suspensions": sys.maxsize,
                     "max_total_sleep_secs": 0,
                 },
             ) as session:
