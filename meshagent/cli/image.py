@@ -3153,7 +3153,7 @@ def _deploy_plan_with_secret_environment_run_as_scopes(
     *, deploy_plan: _ServiceDeployPlan
 ) -> _ServiceDeployPlan:
     container = deploy_plan.spec.container
-    if container is None or container.run_as is None:
+    if container is None or container.run_as is None or "*" in container.run_as.scopes:
         return deploy_plan
     if not any(env_var.secret is not None for env_var in container.environment or []):
         return deploy_plan

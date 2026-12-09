@@ -1455,8 +1455,8 @@ def test_init_creates_python_telegram_channel_non_interactively(tmp_path) -> Non
         deploy_spec.container.run_as.email
         == "python-telegram-channel@example.meshagent.local"
     )
-    assert "secrets:proxy" in deploy_spec.container.run_as.scopes
-    assert "secrets:read" in deploy_spec.container.run_as.scopes
+    assert "secrets:proxy" in deploy_spec.container.run_as.effective_scopes()
+    assert "secrets:read" in deploy_spec.container.run_as.effective_scopes()
     assert env_by_name["TELEGRAM_BOT_TOKEN"].secret.id == "telegram-bot-token-secret-id"
     assert env_by_name["MESHAGENT_TELEGRAM_MODE"].value == "webhook"
     assert env_by_name["MESHAGENT_TELEGRAM_QUEUE_NAME"].value == "telegram-inbound"
@@ -1872,8 +1872,8 @@ def test_init_creates_python_slack_channel_non_interactively(tmp_path) -> None:
         deploy_spec.container.run_as.email
         == "python-slack-channel@example.meshagent.local"
     )
-    assert "secrets:proxy" in deploy_spec.container.run_as.scopes
-    assert "secrets:read" in deploy_spec.container.run_as.scopes
+    assert "secrets:proxy" in deploy_spec.container.run_as.effective_scopes()
+    assert "secrets:read" in deploy_spec.container.run_as.effective_scopes()
     env_by_name = {
         env_var.name: env_var for env_var in (deploy_spec.container.environment or [])
     }
@@ -2204,8 +2204,8 @@ def test_init_creates_python_twilio_channel_non_interactively(tmp_path) -> None:
         deploy_spec.container.run_as.email
         == "python-twilio-channel@example.meshagent.local"
     )
-    assert "secrets:proxy" in deploy_spec.container.run_as.scopes
-    assert "secrets:read" in deploy_spec.container.run_as.scopes
+    assert "secrets:proxy" in deploy_spec.container.run_as.effective_scopes()
+    assert "secrets:read" in deploy_spec.container.run_as.effective_scopes()
     env_by_name = {
         env_var.name: env_var for env_var in (deploy_spec.container.environment or [])
     }
@@ -2524,8 +2524,8 @@ def test_init_creates_python_whatsapp_channel_non_interactively(tmp_path) -> Non
         deploy_spec.container.run_as.email
         == "python-whatsapp-channel@example.meshagent.local"
     )
-    assert "secrets:proxy" in deploy_spec.container.run_as.scopes
-    assert "secrets:read" in deploy_spec.container.run_as.scopes
+    assert "secrets:proxy" in deploy_spec.container.run_as.effective_scopes()
+    assert "secrets:read" in deploy_spec.container.run_as.effective_scopes()
     env_by_name = {
         env_var.name: env_var for env_var in (deploy_spec.container.environment or [])
     }
