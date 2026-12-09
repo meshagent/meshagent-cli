@@ -3721,12 +3721,10 @@ def test_init_launches_tui_when_tty_and_language_or_focus_missing(
 ) -> None:
     monkeypatch.setattr(create_module, "_stdio_is_interactive", lambda: True)
 
-    captured_languages: list[tuple[str, str, str, tuple[str, ...]]] = []
-    captured_focuses: list[tuple[str, str, str, tuple[tuple[str, str], ...]]] = []
+    captured_groups: list[create_module.CreateTemplateGroup] = []
 
-    def fake_run_create_tui(*, language_choices, focus_choices):
-        captured_languages.extend(language_choices)
-        captured_focuses.extend(focus_choices)
+    def fake_run_create_tui(*, groups):
+        captured_groups.extend(groups)
         return "javascript", "backend-agent"
 
     monkeypatch.setattr(create_module, "_run_create_tui", fake_run_create_tui)
@@ -3734,24 +3732,33 @@ def test_init_launches_tui_when_tty_and_language_or_focus_missing(
     result = CliRunner().invoke(create_command, [str(tmp_path)])
 
     assert result.exit_code == 0
-    assert [choice[0] for choice in captured_languages] == [
-        "python",
-        "javascript",
-        "typescript",
-        "react",
-        "dotnet",
-        "dart-flutter",
+    assert [group.label for group in captured_groups] == [
+        "Python",
+        "JavaScript / TypeScript",
+        ".NET",
+        "Dart/Flutter",
     ]
-    assert [choice[0] for choice in captured_focuses] == [
-        "website",
-        "web-app",
+    python, web, *_ = captured_groups
+    assert [
+        (choice.label, choice.template.language_id, choice.template.focus_id)
+        for choice in web.choices
+    ] == [
+        ("Website", "javascript", "website"),
+        ("SQLite Todo App", "javascript", "web-app"),
+        ("JavaScript Web App", "javascript", "webserver"),
+        ("TypeScript Web App", "typescript", "webserver"),
+        ("React/Vite Web App", "react", "webserver"),
+        ("JavaScript Agent Toolkit", "javascript", "backend-agent"),
+        ("TypeScript Agent Toolkit", "typescript", "backend-agent"),
+        ("OpenAI Chatbot", "typescript", "chatbot"),
+        ("Anthropic Chatbot", "typescript", "chatbot-anthropic"),
+        ("Agent UI", "typescript", "chatbot-ui"),
+        ("Room Chat", "typescript", "room-chat"),
+        ("Room Workspace", "typescript", "room-workspace"),
+    ]
+    assert [choice.template.focus_id for choice in python.choices] == [
         "webserver",
         "backend-agent",
-        "chatbot",
-        "chatbot-anthropic",
-        "chatbot-ui",
-        "room-chat",
-        "room-workspace",
         "contact-form",
         "task-queue-dashboard",
         "telegram-channel",
@@ -3759,7 +3766,10 @@ def test_init_launches_tui_when_tty_and_language_or_focus_missing(
         "twilio-channel",
         "whatsapp-channel",
     ]
-    focus_labels = {choice[0]: choice[1] for choice in captured_focuses}
+    focus_labels = {choice.template.focus_id: choice.label for choice in web.choices}
+    focus_labels.update(
+        {choice.template.focus_id: choice.label for choice in python.choices}
+    )
     assert focus_labels["webserver"] == "Web App"
     assert focus_labels["backend-agent"] == "Agent Toolkit"
     assert focus_labels["chatbot"] == "OpenAI Chatbot"
@@ -3773,7 +3783,11 @@ def test_init_launches_tui_when_tty_and_language_or_focus_missing(
     assert focus_labels["slack-channel"] == "Slack Channel"
     assert focus_labels["twilio-channel"] == "Twilio Channel"
     assert focus_labels["whatsapp-channel"] == "WhatsApp Channel"
-    focus_descriptions = {choice[0]: choice[2] for choice in captured_focuses}
+    focus_descriptions = {
+        choice.template.focus_id: choice.description
+        for group in captured_groups
+        for choice in group.choices
+    }
     assert focus_descriptions["webserver"] == (
         "Public HTTP service with a health endpoint."
     )
@@ -3816,7 +3830,12 @@ def test_init_launches_tui_when_tty_and_language_or_focus_missing(
     assert focus_descriptions["whatsapp-channel"] == (
         "WhatsApp Cloud API channel for a process-backed room agent."
     )
-    descriptions_by_focus = {choice[0]: dict(choice[3]) for choice in captured_focuses}
+    descriptions_by_focus: dict[str, dict[str, str]] = {}
+    for group in captured_groups:
+        for choice in group.choices:
+            descriptions_by_focus.setdefault(choice.template.focus_id, {})[
+                choice.template.language_id
+            ] = choice.preview
     assert descriptions_by_focus["webserver"]["python"] == (
         "Demonstrates how a small local web service becomes a real public URL "
         "on MeshAgent. You see the settings in `.meshagent/deploy.yaml`, the "
@@ -3880,28 +3899,6 @@ def test_init_launches_tui_when_tty_and_language_or_focus_missing(
         "lets Codex join the same room, so beginners can see the whole "
         "MeshAgent workspace shape."
     )
-    assert {choice[0]: choice[3] for choice in captured_languages}["python"] == (
-        "webserver",
-        "backend-agent",
-        "contact-form",
-        "task-queue-dashboard",
-        "telegram-channel",
-        "slack-channel",
-        "twilio-channel",
-        "whatsapp-channel",
-    )
-    assert {choice[0]: choice[3] for choice in captured_languages}["react"] == (
-        "webserver",
-    )
-    assert {choice[0]: choice[3] for choice in captured_languages}["typescript"] == (
-        "webserver",
-        "backend-agent",
-        "chatbot",
-        "chatbot-anthropic",
-        "chatbot-ui",
-        "room-chat",
-        "room-workspace",
-    )
     assert (tmp_path / "server.js").is_file()
     assert "@meshagent/meshagent" in (tmp_path / "package.json").read_text(
         encoding="utf-8"
@@ -3940,40 +3937,9 @@ def test_create_existing_project_tui_cancel_uses_create_wording(
 
 
 def test_init_tui_language_screen_lists_languages_only(monkeypatch) -> None:
-    from meshagent.cli.tui.create import (
-        CreateFocusChoice,
-        CreateLanguageChoice,
-        CreateWizardApp,
-    )
+    from meshagent.cli.tui.create import CreateWizardApp
 
-    app = CreateWizardApp(
-        languages=[
-            CreateLanguageChoice(
-                id="python",
-                label="Python",
-                description="Python 3.13 services and agents.",
-                focus_ids=("webserver", "backend-agent"),
-            ),
-            CreateLanguageChoice(
-                id="typescript",
-                label="TypeScript",
-                description="Node.js TypeScript services, agents, and chat apps.",
-                focus_ids=("webserver", "backend-agent"),
-            ),
-        ],
-        focuses=[
-            CreateFocusChoice(
-                id="webserver",
-                label="Web App",
-                description="Public HTTP service with a health endpoint.",
-            ),
-            CreateFocusChoice(
-                id="backend-agent",
-                label="Agent Toolkit",
-                description="Expose custom functionality to agents in the room.",
-            ),
-        ],
-    )
+    app = CreateWizardApp(groups=create_module._create_menu())
     captured_text: dict[str, str] = {}
     captured_options = []
 
@@ -3993,7 +3959,9 @@ def test_init_tui_language_screen_lists_languages_only(monkeypatch) -> None:
     assert captured_text["message"] == "Choose the language for the project."
     assert [str(option.prompt) for option in captured_options] == [
         "Python",
-        "TypeScript",
+        "JavaScript / TypeScript",
+        ".NET",
+        "Dart/Flutter",
         "Cancel",
     ]
     assert all(" - " not in str(option.prompt) for option in captured_options)
@@ -4005,63 +3973,13 @@ def test_init_tui_focus_screen_asks_for_webserver_or_backend_agent(
 ) -> None:
     from types import SimpleNamespace
 
-    from meshagent.cli.tui.create import (
-        CreateFocusChoice,
-        CreateLanguageChoice,
-        CreateWizardApp,
-        _focus_option_id,
-    )
+    from meshagent.cli.tui.create import CreateWizardApp
 
-    app = CreateWizardApp(
-        languages=[
-            CreateLanguageChoice(
-                id="python",
-                label="Python",
-                description="Python 3.13 services and agents.",
-                focus_ids=("webserver", "backend-agent"),
-            )
-        ],
-        focuses=[
-            CreateFocusChoice(
-                id="webserver",
-                label="Web App",
-                description="Public HTTP service with a health endpoint.",
-                descriptions_by_language=(
-                    (
-                        "python",
-                        (
-                            "Demonstrates how a small local web service "
-                            "becomes a real public URL on MeshAgent. You see "
-                            "the settings in `.meshagent/deploy.yaml`, the "
-                            "health check MeshAgent uses before sending "
-                            "traffic, and a local toolkit connected to the "
-                            "room so agents can change the content users see."
-                        ),
-                    ),
-                ),
-            ),
-            CreateFocusChoice(
-                id="backend-agent",
-                label="Agent Toolkit",
-                description="Expose custom functionality to agents in the room.",
-                descriptions_by_language=(
-                    (
-                        "python",
-                        (
-                            "Illustrates how to use a Meshagent agent tool: "
-                            "write a normal backend function, register it in a "
-                            "room, and let agents call it by name. The `ping`, "
-                            "`status`, and `echo` tools keep the flow obvious, "
-                            "then you replace them with the actions your agent "
-                            "should actually perform."
-                        ),
-                    ),
-                ),
-            ),
-        ],
+    python = create_module._create_menu()[0]
+    group = create_module.CreateTemplateGroup(
+        label=python.label, choices=python.choices[:2]
     )
-    app._selected_language_id = "python"
-    app._selected_language_label = "Python"
+    app = CreateWizardApp(groups=[group])
     captured_text: dict[str, str] = {}
     captured_options = []
     captured_descriptions: list[tuple[str, str]] = []
@@ -4081,7 +3999,7 @@ def test_init_tui_focus_screen_asks_for_webserver_or_backend_agent(
     monkeypatch.setattr(app, "_set_options", fake_set_options)
     monkeypatch.setattr(app, "_set_focus_description", fake_set_focus_description)
 
-    app._show_focus_selection()
+    app._show_focus_selection(group)
 
     assert captured_text["message"] == "Choose what you want to build for Python."
     assert captured_text["help_text"] == (
@@ -4104,9 +4022,7 @@ def test_init_tui_focus_screen_asks_for_webserver_or_backend_agent(
         ),
     )
 
-    app.on_option_list_option_highlighted(
-        SimpleNamespace(option=SimpleNamespace(id=_focus_option_id("backend-agent")))
-    )
+    app.on_option_list_option_highlighted(SimpleNamespace(option_index=1))
 
     assert captured_descriptions[-1] == (
         "Expose custom functionality to agents in the room.",
@@ -4120,15 +4036,47 @@ def test_init_tui_focus_screen_asks_for_webserver_or_backend_agent(
     )
 
 
+@pytest.mark.parametrize(
+    ("label", "language_id"),
+    [
+        ("JavaScript Web App", "javascript"),
+        ("TypeScript Web App", "typescript"),
+        ("React/Vite Web App", "react"),
+    ],
+)
+async def test_create_tui_selects_web_app_variant(label: str, language_id: str) -> None:
+    from textual.widgets import OptionList, Static
+
+    from meshagent.cli.tui.create import CreateWizardApp
+
+    app = CreateWizardApp(groups=create_module._create_menu())
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.press("down", "enter")
+        options = app.query_one("#init-options", OptionList)
+        labels = [
+            str(options.get_option_at_index(index).prompt)
+            for index in range(options.option_count)
+        ]
+        await pilot.press(*(["down"] * labels.index(label)))
+
+        template = create_module.TEMPLATES[language_id, "webserver"]
+        assert app.query_one("#init-description", Static).content == (
+            create_module._template_choice_description(template)
+        )
+        await pilot.press("enter")
+
+    assert app.result.status == "completed"
+    assert app.result.selected_language_id == language_id
+    assert app.result.selected_focus_id == "webserver"
+
+
 async def test_init_tui_focus_description_body_scrolls_when_overflowing() -> None:
     from textual.containers import VerticalScroll
     from textual.widgets import Static
 
-    from meshagent.cli.tui.create import (
-        CreateFocusChoice,
-        CreateLanguageChoice,
-        CreateWizardApp,
-    )
+    from dataclasses import replace
+
+    from meshagent.cli.tui.create import CreateWizardApp
 
     long_description = " ".join(
         [
@@ -4137,29 +4085,13 @@ async def test_init_tui_focus_description_body_scrolls_when_overflowing() -> Non
         ]
         * 40
     )
-    app = CreateWizardApp(
-        languages=[
-            CreateLanguageChoice(
-                id="typescript",
-                label="TypeScript",
-                description="Node.js TypeScript services, agents, and chat apps.",
-                focus_ids=("webserver",),
-            )
-        ],
-        focuses=[
-            CreateFocusChoice(
-                id="webserver",
-                label="Web App",
-                description="Public HTTP service with a health endpoint.",
-                descriptions_by_language=(("typescript", long_description),),
-            )
-        ],
-    )
+    web = create_module._create_menu()[1]
+    choice = replace(web.choices[0], preview=long_description)
+    group = replace(web, choices=(choice,))
+    app = CreateWizardApp(groups=[group])
 
     async with app.run_test(size=(80, 12)) as pilot:
-        app._selected_language_id = "typescript"
-        app._selected_language_label = "TypeScript"
-        app._show_focus_selection()
+        await pilot.press("enter")
         await pilot.pause()
 
         scroll = app.query_one("#init-description-scroll", VerticalScroll)
@@ -4296,7 +4228,7 @@ def test_init_existing_code_interactive_creates_project_in_subfolder(
     monkeypatch.setattr(
         create_module,
         "_run_create_tui",
-        lambda *, language_choices, focus_choices: ("typescript", "backend-agent"),
+        lambda *, groups: ("typescript", "backend-agent"),
     )
 
     result = CliRunner().invoke(create_command, [str(tmp_path)])
@@ -4343,7 +4275,7 @@ def test_init_no_interactive_bypasses_tui_even_when_tty(tmp_path, monkeypatch) -
     monkeypatch.setattr(
         create_module,
         "_run_create_tui",
-        lambda *, language_choices, focus_choices: (_ for _ in ()).throw(
+        lambda *, groups: (_ for _ in ()).throw(
             AssertionError("TUI should not launch")
         ),
     )

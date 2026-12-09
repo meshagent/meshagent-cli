@@ -41,57 +41,13 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
+from meshagent.cli.create import CreateTemplateGroup
+
 CREATE_BACK_OPTION_ID = "__init_back__"
 CREATE_CANCEL_OPTION_ID = "__init_cancel__"
 CREATE_EXISTING_SUBFOLDER_OPTION_ID = "__init_existing_subfolder__"
-CREATE_LANGUAGE_OPTION_ID_PREFIX = "__init_language__:"
-CREATE_FOCUS_OPTION_ID_PREFIX = "__init_focus__:"
 
 EXISTING_ACTION_SUBFOLDER = "create-subfolder"
-
-
-def _language_option_id(language_id: str) -> str:
-    return f"{CREATE_LANGUAGE_OPTION_ID_PREFIX}{language_id}"
-
-
-def _language_id_from_option_id(option_id: str) -> str | None:
-    if not option_id.startswith(CREATE_LANGUAGE_OPTION_ID_PREFIX):
-        return None
-    return option_id.removeprefix(CREATE_LANGUAGE_OPTION_ID_PREFIX)
-
-
-def _focus_option_id(focus_id: str) -> str:
-    return f"{CREATE_FOCUS_OPTION_ID_PREFIX}{focus_id}"
-
-
-def _focus_id_from_option_id(option_id: str) -> str | None:
-    if not option_id.startswith(CREATE_FOCUS_OPTION_ID_PREFIX):
-        return None
-    return option_id.removeprefix(CREATE_FOCUS_OPTION_ID_PREFIX)
-
-
-@dataclass(frozen=True, slots=True)
-class CreateLanguageChoice:
-    id: str
-    label: str
-    description: str
-    focus_ids: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
-class CreateFocusChoice:
-    id: str
-    label: str
-    description: str
-    descriptions_by_language: tuple[tuple[str, str], ...] = ()
-
-    def description_for_language(self, language_id: str | None) -> str:
-        if language_id is None:
-            return self.description
-        for candidate_language_id, description in self.descriptions_by_language:
-            if candidate_language_id == language_id:
-                return description
-        return self.description
 
 
 @dataclass(frozen=True, slots=True)
@@ -370,13 +326,13 @@ class CreateWizardApp(App[None]):
         layout: horizontal;
     }
     #init-options {
-        width: 1fr;
+        width: 2fr;
         height: 100%;
         border: round #7ca9ff;
         background: #0a1120;
     }
     #init-description-pane {
-        width: 2fr;
+        width: 3fr;
         height: 100%;
         border: round #7ca9ff;
         background: #0a1120;
@@ -417,15 +373,11 @@ class CreateWizardApp(App[None]):
     def __init__(
         self,
         *,
-        languages: Sequence[CreateLanguageChoice],
-        focuses: Sequence[CreateFocusChoice],
+        groups: Sequence[CreateTemplateGroup],
     ) -> None:
         super().__init__()
-        self._languages = list(languages)
-        self._focuses = list(focuses)
-        self._mode: Literal["language", "focus"] = "language"
-        self._selected_language_id: str | None = None
-        self._selected_language_label: str | None = None
+        self._groups = tuple(groups)
+        self._selected_group: CreateTemplateGroup | None = None
         self._title_view: Static | None = None
         self._message_view: Static | None = None
         self._options_view: OptionList | None = None
@@ -475,7 +427,7 @@ class CreateWizardApp(App[None]):
         self.exit()
 
     async def action_cancel_or_back(self) -> None:
-        if self._mode == "focus":
+        if self._selected_group is not None:
             self._show_language_selection()
             return
         await self.action_cancel_init()
@@ -485,9 +437,6 @@ class CreateWizardApp(App[None]):
         event: OptionList.OptionSelected,
     ) -> None:
         selected_id = event.option.id
-        if not isinstance(selected_id, str):
-            return
-
         if selected_id == CREATE_CANCEL_OPTION_ID:
             self.result = CreateWizardResult(
                 status="canceled", message="Create canceled."
@@ -499,21 +448,15 @@ class CreateWizardApp(App[None]):
             self._show_language_selection()
             return
 
-        language_id = _language_id_from_option_id(selected_id)
-        if language_id is not None:
-            self._selected_language_id = language_id
-            self._selected_language_label = self._language_label(language_id)
-            self._show_focus_selection()
+        if self._selected_group is None:
+            self._show_focus_selection(self._groups[event.option_index])
             return
 
-        focus_id = _focus_id_from_option_id(selected_id)
-        if focus_id is None or self._selected_language_id is None:
-            return
-
+        template = self._selected_group.choices[event.option_index].template
         self.result = CreateWizardResult(
             status="completed",
-            selected_language_id=self._selected_language_id,
-            selected_focus_id=focus_id,
+            selected_language_id=template.language_id,
+            selected_focus_id=template.focus_id,
         )
         self.exit()
 
@@ -521,11 +464,7 @@ class CreateWizardApp(App[None]):
         self,
         event: OptionList.OptionHighlighted,
     ) -> None:
-        selected_id = event.option.id
-        if not isinstance(selected_id, str):
-            self._clear_focus_description()
-            return
-        self._update_focus_description_for_option_id(selected_id)
+        self._update_focus_description(event.option_index)
 
     @staticmethod
     def _first_enabled_option_index(options: Sequence[Option]) -> int | None:
@@ -533,35 +472,6 @@ class CreateWizardApp(App[None]):
             if not option.disabled:
                 return index
         return None
-
-    def _language_label(self, language_id: str) -> str:
-        for language in self._languages:
-            if language.id == language_id:
-                return language.label
-        return language_id
-
-    def _language_choice(self, language_id: str) -> CreateLanguageChoice | None:
-        for language in self._languages:
-            if language.id == language_id:
-                return language
-        return None
-
-    def _focus_choice(self, focus_id: str) -> CreateFocusChoice | None:
-        for focus in self._focuses:
-            if focus.id == focus_id:
-                return focus
-        return None
-
-    def _focuses_for_selected_language(self) -> list[CreateFocusChoice]:
-        if self._selected_language_id is None:
-            return list(self._focuses)
-
-        language = self._language_choice(self._selected_language_id)
-        if language is None or not language.focus_ids:
-            return list(self._focuses)
-
-        allowed_focus_ids = set(language.focus_ids)
-        return [focus for focus in self._focuses if focus.id in allowed_focus_ids]
 
     def _set_text(self, *, title: str, message: str, help_text: str) -> None:
         if self._title_view is not None:
@@ -599,25 +509,18 @@ class CreateWizardApp(App[None]):
         if self._description_scroll_view is not None:
             self._description_scroll_view.scroll_home(animate=False)
 
-    def _update_focus_description_for_option_id(self, option_id: str) -> None:
-        if self._mode != "focus":
+    def _update_focus_description(self, index: int) -> None:
+        if self._selected_group is None:
             self._clear_focus_description()
             return
 
-        focus_id = _focus_id_from_option_id(option_id)
-        if focus_id is None:
+        choices = self._selected_group.choices
+        if index >= len(choices):
             self._clear_focus_description(hide_pane=False)
             return
 
-        focus = self._focus_choice(focus_id)
-        if focus is None:
-            self._clear_focus_description(hide_pane=False)
-            return
-
-        self._set_focus_description(
-            title=focus.description,
-            body=focus.description_for_language(self._selected_language_id),
-        )
+        choice = choices[index]
+        self._set_focus_description(title=choice.description, body=choice.preview)
 
     def _set_options(self, options: Sequence[Option]) -> None:
         if self._options_view is None:
@@ -629,50 +532,29 @@ class CreateWizardApp(App[None]):
         self._options_view.focus()
 
     def _show_language_selection(self) -> None:
-        self._mode = "language"
-        self._selected_language_id = None
-        self._selected_language_label = None
+        self._selected_group = None
         self._clear_focus_description()
         self._set_text(
             title="MeshAgent Create",
             message="Choose the language for the project.",
             help_text="Use Up/Down and Enter. Esc or Ctrl+C cancels.",
         )
-        options = [
-            Option(
-                language.label,
-                id=_language_option_id(language.id),
-            )
-            for language in self._languages
-        ]
+        options = [Option(group.label) for group in self._groups]
         options.append(Option("Cancel", id=CREATE_CANCEL_OPTION_ID))
         self._set_options(options)
 
-    def _show_focus_selection(self) -> None:
-        self._mode = "focus"
-        language_label = self._selected_language_label or "the selected language"
-        focuses = self._focuses_for_selected_language()
+    def _show_focus_selection(self, group: CreateTemplateGroup) -> None:
+        self._selected_group = group
         self._set_text(
             title="MeshAgent Create",
-            message=f"Choose what you want to build for {language_label}.",
+            message=f"Choose what you want to build for {group.label}.",
             help_text="Use Up/Down to preview examples and Enter to select. Esc goes back.",
         )
-        options = [
-            Option(
-                focus.label,
-                id=_focus_option_id(focus.id),
-            )
-            for focus in focuses
-        ]
+        options = [Option(choice.label) for choice in group.choices]
         options.append(Option("Back", id=CREATE_BACK_OPTION_ID))
         options.append(Option("Cancel", id=CREATE_CANCEL_OPTION_ID))
         self._set_options(options)
-        if focuses:
-            self._update_focus_description_for_option_id(
-                _focus_option_id(focuses[0].id)
-            )
-        else:
-            self._clear_focus_description()
+        self._update_focus_description(0)
 
 
 async def _run_app(app: App[None]) -> None:
@@ -685,10 +567,9 @@ async def _run_app(app: App[None]) -> None:
 
 async def run_create_wizard_tui(
     *,
-    languages: Sequence[CreateLanguageChoice],
-    focuses: Sequence[CreateFocusChoice],
+    groups: Sequence[CreateTemplateGroup],
 ) -> CreateWizardResult:
-    app = CreateWizardApp(languages=languages, focuses=focuses)
+    app = CreateWizardApp(groups=groups)
 
     try:
         await _run_app(app)

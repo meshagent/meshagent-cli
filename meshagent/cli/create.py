@@ -7,7 +7,7 @@ from importlib.resources.abc import Traversable
 from pathlib import Path
 import shlex
 import sys
-from typing import Annotated, Literal, Mapping, Sequence
+from typing import Annotated, Literal, Mapping
 
 import typer
 from typer import _click as typer_click
@@ -63,7 +63,6 @@ class CreateTemplate:
 class CreateLanguage:
     id: str
     label: str
-    description: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +70,20 @@ class CreateFocus:
     id: str
     label: str
     description: str
+
+
+@dataclass(frozen=True, slots=True)
+class CreateTemplateChoice:
+    template: CreateTemplate
+    label: str
+    description: str
+    preview: str
+
+
+@dataclass(frozen=True, slots=True)
+class CreateTemplateGroup:
+    label: str
+    choices: tuple[CreateTemplateChoice, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,36 +202,12 @@ TEMPLATE_IGNORED_SUFFIXES = {
 }
 
 LANGUAGES: Mapping[str, CreateLanguage] = {
-    "python": CreateLanguage(
-        id="python",
-        label="Python",
-        description="Python 3.13 services and agents.",
-    ),
-    "javascript": CreateLanguage(
-        id="javascript",
-        label="JavaScript",
-        description="Node.js CommonJS services and agents.",
-    ),
-    "typescript": CreateLanguage(
-        id="typescript",
-        label="TypeScript",
-        description="Node.js TypeScript services, agents, and chat apps.",
-    ),
-    "react": CreateLanguage(
-        id="react",
-        label="React",
-        description="React/Vite browser app.",
-    ),
-    "dotnet": CreateLanguage(
-        id="dotnet",
-        label=".NET",
-        description=".NET service or agent.",
-    ),
-    "dart-flutter": CreateLanguage(
-        id="dart-flutter",
-        label="Dart/Flutter",
-        description="Flutter Web App or Dart Agent Toolkit.",
-    ),
+    "python": CreateLanguage(id="python", label="Python"),
+    "javascript": CreateLanguage(id="javascript", label="JavaScript"),
+    "typescript": CreateLanguage(id="typescript", label="TypeScript"),
+    "react": CreateLanguage(id="react", label="React"),
+    "dotnet": CreateLanguage(id="dotnet", label=".NET"),
+    "dart-flutter": CreateLanguage(id="dart-flutter", label="Dart/Flutter"),
 }
 
 FOCUSES: Mapping[str, CreateFocus] = {
@@ -785,26 +774,6 @@ def _should_launch_tui(
     return (language is None or focus is None) and stdin_is_tty and stdout_is_tty
 
 
-def _supported_focus_ids_for_language(language_id: str) -> tuple[str, ...]:
-    return tuple(
-        focus_id
-        for template_language_id, focus_id in TEMPLATES
-        if template_language_id == language_id
-    )
-
-
-def _language_choices() -> Sequence[tuple[str, str, str, tuple[str, ...]]]:
-    return tuple(
-        (
-            language.id,
-            language.label,
-            language.description,
-            _supported_focus_ids_for_language(language.id),
-        )
-        for language in LANGUAGES.values()
-    )
-
-
 def _first_explanatory_readme_paragraph(markdown: str) -> str | None:
     paragraph_lines: list[str] = []
     in_fenced_block = False
@@ -841,56 +810,42 @@ def _template_choice_description(template: CreateTemplate) -> str:
     return _first_explanatory_readme_paragraph(readme) or template.description
 
 
-def _focus_choices() -> Sequence[tuple[str, str, str, tuple[tuple[str, str], ...]]]:
-    return tuple(
-        (
-            focus.id,
-            focus.label,
-            focus.description,
-            tuple(
-                (template.language_id, _template_choice_description(template))
-                for template in TEMPLATES.values()
-                if template.focus_id == focus.id
-            ),
-        )
-        for focus in FOCUSES.values()
+def _create_menu() -> tuple[CreateTemplateGroup, ...]:
+    groups = (
+        (LANGUAGES["python"].label, ("python",)),
+        ("JavaScript / TypeScript", ("javascript", "typescript", "react")),
+        (LANGUAGES["dotnet"].label, ("dotnet",)),
+        (LANGUAGES["dart-flutter"].label, ("dart-flutter",)),
     )
+    menu = []
+    for label, language_ids in groups:
+        choices = []
+        for focus in FOCUSES.values():
+            templates = [
+                TEMPLATES[language_id, focus.id]
+                for language_id in language_ids
+                if (language_id, focus.id) in TEMPLATES
+            ]
+            choices.extend(
+                CreateTemplateChoice(
+                    template=template,
+                    label=template.label if len(templates) > 1 else focus.label,
+                    description=focus.description,
+                    preview=_template_choice_description(template),
+                )
+                for template in templates
+            )
+        menu.append(CreateTemplateGroup(label=label, choices=tuple(choices)))
+    return tuple(menu)
 
 
 def _run_create_tui(
     *,
-    language_choices: Sequence[tuple[str, str, str, tuple[str, ...]]],
-    focus_choices: Sequence[
-        tuple[str, str, str, Sequence[tuple[str, str]]] | tuple[str, str, str]
-    ],
+    groups: tuple[CreateTemplateGroup, ...],
 ) -> tuple[str, str] | None:
-    from meshagent.cli.tui.create import (
-        CreateFocusChoice,
-        CreateLanguageChoice,
-        run_create_wizard_tui,
-    )
+    from meshagent.cli.tui.create import run_create_wizard_tui
 
-    languages = [
-        CreateLanguageChoice(
-            id=language_id,
-            label=label,
-            description=description,
-            focus_ids=focus_ids,
-        )
-        for language_id, label, description, focus_ids in language_choices
-    ]
-    focuses = [
-        CreateFocusChoice(
-            id=focus_id,
-            label=label,
-            description=description,
-            descriptions_by_language=tuple(descriptions_by_language),
-        )
-        for focus_id, label, description, descriptions_by_language in (
-            (*choice, ()) if len(choice) == 3 else choice for choice in focus_choices
-        )
-    ]
-    result = asyncio.run(run_create_wizard_tui(languages=languages, focuses=focuses))
+    result = asyncio.run(run_create_wizard_tui(groups=groups))
     if result.status != "completed":
         return None
     if result.selected_language_id is None or result.selected_focus_id is None:
@@ -1171,10 +1126,7 @@ def _create_command(
         stdin_is_tty=is_interactive_stdio,
         stdout_is_tty=is_interactive_stdio,
     ):
-        selection = _run_create_tui(
-            language_choices=_language_choices(),
-            focus_choices=_focus_choices(),
-        )
+        selection = _run_create_tui(groups=_create_menu())
         if selection is None:
             typer.echo("Create canceled.")
             return
