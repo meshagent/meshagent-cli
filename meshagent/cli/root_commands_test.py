@@ -633,17 +633,20 @@ def test_setup_command_passes_claude_inspect_and_clear_operations(
     assert cleared is True
 
 
-def test_setup_command_passes_api_url_to_login_operation(monkeypatch) -> None:
-    captured: dict[str, str | None] = {}
+def test_setup_command_passes_api_url_and_account_selection_to_login(
+    monkeypatch,
+) -> None:
+    captured: list[tuple[str | None, bool]] = []
 
     async def _fake_login(
         *,
         status_handler=None,
         print_status: bool = True,
         api_url: str | None = None,
+        select_account: bool = False,
     ) -> None:
         del status_handler, print_status
-        captured["api_url"] = api_url
+        captured.append((api_url, select_account))
 
     async def _fake_get_active_project() -> str | None:
         return None
@@ -662,7 +665,7 @@ def test_setup_command_passes_api_url_to_login_operation(monkeypatch) -> None:
         assert kwargs["configure_claude_operation"] is None
         assert kwargs["inspect_claude_configuration_operation"] is None
         assert kwargs["clear_claude_operation"] is None
-        await kwargs["login_operation"](lambda _message: None)
+        await kwargs["login_operation"](lambda _message: None, True)
         return SetupWizardResult(status="canceled", message="Setup canceled.")
 
     monkeypatch.setattr(
@@ -699,7 +702,7 @@ def test_setup_command_passes_api_url_to_login_operation(monkeypatch) -> None:
     assert callback is not None
     callback(api_url="https://override.meshagent.test")
 
-    assert captured == {"api_url": "https://override.meshagent.test"}
+    assert captured == [("https://override.meshagent.test", True)]
 
 
 def test_setup_command_project_operations_use_setup_api_url(monkeypatch) -> None:

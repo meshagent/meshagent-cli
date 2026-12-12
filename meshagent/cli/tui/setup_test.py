@@ -14,8 +14,8 @@ from meshagent.cli.tui.setup import (
 
 
 def _new_setup_app(**kwargs) -> SetupWizardApp:
-    async def _login_operation(status_handler):
-        del status_handler
+    async def _login_operation(status_handler, select_account):
+        del status_handler, select_account
         return None
 
     async def _list_projects_operation():
@@ -159,6 +159,26 @@ def test_show_account_choice_uses_authenticated_user_name(monkeypatch) -> None:
         ],
         "highlighted_id": None,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("select_account", [False, True])
+async def test_setup_sign_in_options_request_account_selection(
+    monkeypatch, select_account: bool
+) -> None:
+    app = _new_setup_app(has_authenticated_session=select_account)
+    login = AsyncMock()
+    monkeypatch.setattr(app, "_login_operation", login)
+    monkeypatch.setattr(app, "_load_projects", AsyncMock())
+
+    async with app.run_test() as pilot:
+        if select_account:
+            await pilot.press("down")
+        await pilot.press("enter")
+        assert app._login_watch_task is not None
+        await app._login_watch_task
+
+    login.assert_awaited_once_with(app._emit_login_status, select_account)
 
 
 def test_show_project_selection_marks_active_project(monkeypatch) -> None:

@@ -1,3 +1,6 @@
+from unittest.mock import AsyncMock
+from urllib.parse import parse_qs, urlsplit
+
 import pytest
 
 from meshagent.api.oauth_scopes import FULL_OAUTH_SCOPE
@@ -51,6 +54,29 @@ def test_scopes_prefers_environment_override(monkeypatch) -> None:
     monkeypatch.setenv("MESHAGENT_OAUTH_SCOPES", "admin")
 
     assert auth_async._scopes() == "admin"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("select_account", [False, True])
+async def test_login_browser_requests_account_selection(
+    monkeypatch, select_account
+) -> None:
+    opened_urls: list[str] = []
+    monkeypatch.setattr(auth_async.webbrowser, "open", opened_urls.append)
+    monkeypatch.setattr(auth_async, "_wait_for_code", AsyncMock(return_value="code"))
+    monkeypatch.setattr(auth_async, "_exchange_code_for_tokens", AsyncMock())
+    monkeypatch.setattr(auth_async, "_persist_tokens", AsyncMock())
+    monkeypatch.setenv("MESHAGENT_OAUTH_CLIENT_ID", "client-id")
+
+    await auth_async.login(
+        api_url="https://api.meshagent.test",
+        print_status=False,
+        select_account=select_account,
+    )
+
+    (auth_url,) = opened_urls
+    query = parse_qs(urlsplit(auth_url).query)
+    assert query.get("prompt") == (["select_account"] if select_account else None)
 
 
 @pytest.mark.asyncio

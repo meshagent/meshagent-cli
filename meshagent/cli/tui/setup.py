@@ -209,7 +209,7 @@ class SetupClaudeConfiguration:
 
 
 LoginStatusHandler = Callable[[str], Awaitable[None] | None]
-LoginOperation = Callable[[LoginStatusHandler], Awaitable[None]]
+LoginOperation = Callable[[LoginStatusHandler, bool], Awaitable[None]]
 ListProjectsOperation = Callable[[], Awaitable[Sequence[SetupProject]]]
 CreateProjectOperation = Callable[[str], Awaitable[str]]
 ActivateProjectOperation = Callable[[str], Awaitable[str]]
@@ -542,7 +542,7 @@ class SetupWizardApp(App[None]):
                 await self._load_projects()
                 return
             if selected_id == ACCOUNT_SWITCH_OPTION_ID:
-                await self._start_login()
+                await self._start_login(select_account=True)
                 return
             if selected_id == ACCOUNT_EXIT_OPTION_ID:
                 self.result = SetupWizardResult(
@@ -689,7 +689,7 @@ class SetupWizardApp(App[None]):
             ]
         )
 
-    async def _start_login(self) -> None:
+    async def _start_login(self, *, select_account: bool = False) -> None:
         if self._login_task is not None and not self._login_task.done():
             return
 
@@ -707,7 +707,7 @@ class SetupWizardApp(App[None]):
         self._append_status("Preparing browser sign-in flow...")
 
         self._login_task = asyncio.create_task(
-            self._login_operation(self._emit_login_status)
+            self._login_operation(self._emit_login_status, select_account)
         )
         self._login_watch_task = asyncio.create_task(self._watch_login_completion())
 

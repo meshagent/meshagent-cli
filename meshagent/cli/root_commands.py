@@ -218,10 +218,11 @@ def _setup_command(
         claude_code_available = has_claude_code_cli()
 
         result = await run_setup_wizard_tui(
-            login_operation=lambda status_handler: auth_async.login(
+            login_operation=lambda status_handler, select_account: auth_async.login(
                 status_handler=status_handler,
                 print_status=False,
                 api_url=api_url,
+                select_account=select_account,
             ),
             list_projects_operation=list_setup_projects,
             create_project_operation=create_project_from_name,

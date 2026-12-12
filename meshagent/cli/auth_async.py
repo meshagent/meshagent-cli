@@ -251,6 +251,7 @@ async def login(
     status_handler: Optional[LoginStatusHandler] = None,
     print_status: bool = True,
     api_url: str | None = None,
+    select_account: bool = False,
 ) -> None:
     """
     Launches the system browser for OAuth 2.0 Authorization Code + PKCE.
@@ -273,6 +274,8 @@ async def login(
         "code_challenge_method": "S256",
         "state": state,
     }
+    if select_account:
+        query["prompt"] = "select_account"
     auth_url = f"{authz}?{urlencode(query)}"
 
     await asyncio.to_thread(webbrowser.open, auth_url)
