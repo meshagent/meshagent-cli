@@ -15,7 +15,14 @@ def test_iam_help_exposes_policy_grant_and_revoke_commands() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("roles", [["developer", "list"], ["user_profile_editor"]])
+@pytest.mark.parametrize(
+    "roles",
+    [
+        ["developer", "list"],
+        ["user_profile_editor"],
+        ["room_pool_manager", "network_admin"],
+    ],
+)
 async def test_iam_grant_calls_generic_policy_api(
     monkeypatch: pytest.MonkeyPatch, roles
 ):
